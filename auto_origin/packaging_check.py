@@ -39,6 +39,18 @@ def run(report_path):
         app.mode.set("电学数据处理")
         app.change_mode()
         root.update()
+        calculator = app.open_calculator()
+        calculator.formula_var.set("H2O")
+        calculator.total_mass_var.set("10")
+        calculator.calculate()
+        assert "18.01534681 g/mol" in calculator.summary_var.get()
+        calculator.mode_var.set("element")
+        calculator.update_mode_controls()
+        calculator.known_element_var.set("O")
+        calculator.known_mass_var.set("15.9994049240801")
+        calculator.calculate()
+        assert "18.01534681 g" in calculator.summary_var.get().split("摩尔质量")[0]
+        calculator.root.destroy()
         choices = [
             Path(name)
             for name in (
@@ -73,6 +85,7 @@ def run(report_path):
             checks=[
                 "Tk magnetic/electrical UI",
                 "atomic masses",
+                "molar calculator in both mass modes",
                 "Origin Python bridge import",
                 "Origin C resource",
                 "spawn worker",

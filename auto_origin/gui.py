@@ -64,6 +64,10 @@ class App:
                 style="Nav.TRadiobutton",
                 command=self.change_mode,
             ).pack(fill="x", pady=4)
+        self.calculator = None
+        ttk.Button(sidebar, text="摩尔质量计算器", command=self.open_calculator).pack(
+            fill="x", pady=(20, 4)
+        )
         ttk.Label(
             sidebar,
             text="Origin 自动化\n\n原始数据独立保留\n计算与绘图有序完成",
@@ -472,6 +476,15 @@ class App:
         ):
             variable.trace_add("write", lambda *_: self.refresh_readiness())
         self.refresh_readiness()
+
+    def open_calculator(self):
+        from .molar_calculator import MolecularMassApp
+
+        if self.calculator is None or not self.calculator.root.winfo_exists():
+            self.calculator = MolecularMassApp(tk.Toplevel(self.root))
+        self.calculator.root.deiconify()
+        self.calculator.root.lift()
+        return self.calculator
 
     def _has_rt_segments(self):
         if not self.data:
