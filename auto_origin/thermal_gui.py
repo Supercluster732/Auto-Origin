@@ -24,11 +24,12 @@ class ThermalPanel:
         self.quantities = {}
         for kind, label in (("S", "塞贝克 S"), ("N", "能斯特 N"), ("κ", "热导率 κ")):
             enabled = tk.BooleanVar(value=True)
-            ttk.Checkbutton(selector, text=label, variable=enabled).pack(
+            ttk.Checkbutton(selector, text=label, variable=enabled, command=self.show_parameters).pack(
                 side="left", padx=8
             )
             self.quantities[kind] = enabled
         self.values = {}
+        self.parameter_widgets = {}
         for i, (key, label, default) in enumerate(
             (
                 ("length_mm", "温差测点间距 L (mm)", "1.18"),
@@ -36,12 +37,13 @@ class ThermalPanel:
                 ("thickness_mm", "厚度 t (mm)", "0.20"),
             )
         ):
-            ttk.Label(self.frame, text=label).grid(row=1, column=i, sticky="w", padx=8)
+            caption = ttk.Label(self.frame, text=label)
+            caption.grid(row=1, column=i, sticky="w", padx=8)
             variable = tk.StringVar(value=default)
             self.values[key] = variable
-            ttk.Entry(self.frame, textvariable=variable, width=24).grid(
-                row=2, column=i, sticky="w", padx=8, pady=5
-            )
+            entry = ttk.Entry(self.frame, textvariable=variable, width=24)
+            entry.grid(row=2, column=i, sticky="w", padx=8, pady=5)
+            self.parameter_widgets[key] = (caption, entry)
         self.tscan = tk.StringVar(value="0, 0.1, 0.3, 0.5, 0.7, 1, 2, 3, 4")
         ttk.Label(self.frame, text="TScan 取点磁场 (T)，逗号分隔").grid(
             row=3, column=0, columnspan=3, sticky="w", padx=8, pady=(8, 0)
@@ -72,11 +74,31 @@ class ThermalPanel:
                 ("S 有符号系数（乘以 ΔV/ΔT）", self.s_factor),
             )
         ):
-            ttk.Label(self.frame, text=label).grid(row=8, column=i, sticky="w", padx=8)
-            ttk.Entry(self.frame, textvariable=var, width=24).grid(
-                row=9, column=i, sticky="w", padx=8
-            )
+            caption = ttk.Label(self.frame, text=label)
+            caption.grid(row=8, column=i, sticky="w", padx=8)
+            entry = ttk.Entry(self.frame, textvariable=var, width=24)
+            entry.grid(row=9, column=i, sticky="w", padx=8)
+            self.parameter_widgets["spacing" if var is self.spacing else "s_factor"] = (caption, entry)
+        self.spacing.trace_add("write", self.show_parameters)
+        self.show_parameters()
         style_card(self.frame)
+
+    def required_dimensions(self):
+        if self.quantities["κ"].get():
+            return set(self.values)
+        if self.quantities["N"].get():
+            return {"length_mm"} if self.spacing.get().strip() else {"length_mm", "width_mm"}
+        return set()
+
+    def show_parameters(self, *_):
+        visible = self.required_dimensions()
+        if self.quantities["S"].get():
+            visible.add("s_factor")
+        if self.quantities["N"].get():
+            visible.add("spacing")
+        for name, widgets in self.parameter_widgets.items():
+            for widget in widgets:
+                widget.grid() if name in visible else widget.grid_remove()
 
     def reset(self):
         self.per_temperature = {}
@@ -94,13 +116,7 @@ class ThermalPanel:
         if not quantities:
             raise ValueError("请至少选择一项热学处理项目（S、N、κ）。")
         spacing = self.spacing.get().strip() if "N" in quantities else ""
-        required = set()
-        if "N" in quantities:
-            required.add("length_mm")
-            if not spacing:
-                required.add("width_mm")
-        if "κ" in quantities:
-            required.update(self.values)
+        required = self.required_dimensions()
         settings = ThermalSettings(
             quantities=quantities,
             **{k: float(self.values[k].get()) for k in required},

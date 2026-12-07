@@ -14,14 +14,19 @@ def marked_plan(data):
     excluded = {}
     for source, item in enumerate(data):
         present = [name in item.headers for name in FLAGS]
-        if any(present) and not all(present):
+        if any(present) and any(
+            channel in item.headers and not has_flag
+            for channel, has_flag in zip(CHANNELS, present)
+        ):
             raise ValueError(
-                f"{item.path.name}：坏点标记列不完整，需要两个 Exclude 列。"
+                f"{item.path.name}：坏点标记列不完整，每个实测电阻通道需要对应的 Exclude 列。"
             )
         if not any(present):
             continue
         for row, values in enumerate(item.rows):
             for channel, flag, reason in zip(CHANNELS, FLAGS, REASONS):
+                if flag not in item.headers:
+                    continue
                 value = values[item.headers.index(flag)].strip()
                 if value not in ("0", "1"):
                     raise ValueError(

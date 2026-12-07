@@ -35,9 +35,24 @@ def kept_segments(plan, segment, discarded):
     return pieces
 
 
-def review_groups(plan):
+SEGMENT_KINDS = frozenset(("RT", "Field"))
+
+
+def normalize_kinds(kinds=None):
+    if kinds is None:
+        return SEGMENT_KINDS
+    normalized = frozenset(kinds)
+    if not normalized.issubset(SEGMENT_KINDS):
+        raise ValueError(f"未知的电学分段类型：{sorted(normalized - SEGMENT_KINDS)}。")
+    return normalized
+
+
+def review_groups(plan, kinds=None):
+    allowed = normalize_kinds(kinds)
     groups = {}
     for segment in plan.segments:
+        if segment.kind not in allowed:
+            continue
         if segment.kind == "Field":
             label = f"{segment.temperature:g} K 扫场"
         elif segment.kind == "RT":
@@ -58,33 +73,51 @@ class SegmentSelection:
 
     discarded: dict = field(default_factory=dict)
 
-    def validate(self, data, plan):
-        keys = {segment_key(s) for s in plan.segments if s.kind != "Unassigned"}
+    def validate(self, data, plan, kinds=None):
+        allowed = normalize_kinds(kinds)
+        all_keys = {segment_key(s) for s in plan.segments if s.kind != "Unassigned"}
+        required_keys = {segment_key(s) for s in plan.segments if s.kind in allowed}
         if (
             self.signatures != data_signatures(data)
             or self.settings != plan.settings
-            or set(self.decisions) != keys
+            or not set(self.decisions).issubset(all_keys)
+            or not set(self.discarded).issubset(all_keys)
             or any(type(v) is not bool for v in self.decisions.values())
         ):
             raise ValueError("文件或切割容差已改变，请重新审核多文件 / 重复温度段。")
+        if not required_keys.issubset(self.decisions):
+            raise ValueError(
+                "所选处理项目包含尚未审核的分段，请重新打开“多文件 / 重复段审核”确认。"
+            )
 
 
-def select_plan(plan, selection=None):
-    if selection is None:
+def select_plan(plan, selection=None, kinds=None):
+    allowed = normalize_kinds(kinds)
+    if selection is None and allowed == SEGMENT_KINDS:
         return plan
     kept = []
     for segment in plan.segments:
         key = segment_key(segment)
-        if segment.kind == "Unassigned" or selection.decisions[key]:
-            kept.extend(kept_segments(plan, segment, selection.discarded.get(key, ())))
+        if segment.kind == "Unassigned":
+            kept.append(segment)
+        elif segment.kind not in allowed:
+            continue
+        elif selection is None or selection.decisions[key]:
+            kept.extend(
+                kept_segments(
+                    plan,
+                    segment,
+                    selection.discarded.get(key, ()) if selection else (),
+                )
+            )
     return ElectricalPlan(plan.data, kept, plan.settings)
 
 
-def require_review(data, plan, selection):
+def require_review(data, plan, selection, kinds=None):
     if selection is not None:
-        selection.validate(data, plan)
-    elif any(len(group) > 1 for group in review_groups(plan).values()):
+        selection.validate(data, plan, kinds=kinds)
+    elif any(len(group) > 1 for group in review_groups(plan, kinds=kinds).values()):
         raise ValueError(
             "发现同温度的多个扫场段或多个 RT 段，请先完成“多文件 / 重复段审核”。"
         )
-    return select_plan(plan, selection)
+    return select_plan(plan, selection, kinds=kinds)

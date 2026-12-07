@@ -7,25 +7,45 @@ from tkinter import font, messagebox, ttk
 from .appearance import scrollable_body, size_dialog
 from .cleaning import CHANNELS, data_signatures, finite_resistance
 from .electrical import field_column
-from .selection import SegmentSelection, branch_ranges, review_groups, segment_key
+from .selection import (
+    SegmentSelection,
+    branch_ranges,
+    normalize_kinds,
+    review_groups,
+    segment_key,
+)
 
 
 class SelectionDialog:
-    def __init__(self, parent, plan, previous=None):
+    def __init__(self, parent, plan, previous=None, *, kinds=None, channels=None):
         self.plan = plan
         self.result = None
-        self.groups = review_groups(plan)
+        self.kinds = normalize_kinds(kinds)
+        self.groups = review_groups(plan, kinds=self.kinds)
+        if not self.groups:
+            raise ValueError("当前所选处理项目没有可审核的分段。")
+        all_keys = {segment_key(s) for s in plan.segments if s.kind != "Unassigned"}
         if previous:
-            previous.validate(plan.data, plan)
-        self.decisions = (
-            dict(previous.decisions)
-            if previous
-            else {
-                segment_key(s): True if len(group) == 1 else None
-                for group in self.groups.values()
-                for s in group
-            }
-        )
+            if (
+                previous.signatures != data_signatures(plan.data)
+                or previous.settings != plan.settings
+                or not set(previous.decisions).issubset(all_keys)
+                or not set(previous.discarded).issubset(all_keys)
+                or any(type(v) is not bool for v in previous.decisions.values())
+            ):
+                raise ValueError(
+                    "文件或切割容差已改变，请重新审核多文件 / 重复温度段。"
+                )
+        self._preserved_decisions = dict(previous.decisions) if previous else {}
+        self.decisions = {
+            segment_key(s): (
+                previous.decisions[segment_key(s)]
+                if previous and segment_key(s) in previous.decisions
+                else (True if len(group) == 1 else None)
+            )
+            for group in self.groups.values()
+            for s in group
+        }
         self.discarded = dict(previous.discarded) if previous else {}
         self.window = tk.Toplevel(parent)
         self.window.title("多文件 / 重复温度段审核")
@@ -50,8 +70,18 @@ class SelectionDialog:
         )
         self.group.pack(side="left")
         self.group.bind("<<ComboboxSelected>>", self.refresh)
+        present = [c for c in CHANNELS if any(c in d.headers for d in plan.data)]
+        if channels is not None:
+            preferred = [c for c in channels if c in present]
+            available_channels = preferred + [
+                c for c in present if c not in preferred
+            ]
+        else:
+            available_channels = present
+        if not available_channels:
+            available_channels = list(CHANNELS)
         self.channel = ttk.Combobox(
-            controls, values=CHANNELS, state="readonly", width=30
+            controls, values=available_channels, state="readonly", width=30
         )
         self.channel.current(0)
         self.channel.pack(side="left", padx=10)
@@ -311,10 +341,12 @@ class SelectionDialog:
                 parent=self.window,
             )
             return
+        merged_decisions = dict(self._preserved_decisions)
+        merged_decisions.update(self.decisions)
         self.result = SegmentSelection(
             data_signatures(self.plan.data),
             self.plan.settings,
-            dict(self.decisions),
+            merged_decisions,
             dict(self.discarded),
         )
         self.window.destroy()

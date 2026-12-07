@@ -89,6 +89,16 @@ def test_no_extrapolation_and_duplicate_fields():
     assert y[1:4] == [2, 3, 4]
 
 
+def test_unselected_thermal_channel_can_contain_instrument_text(tmp_path):
+    paths = data_pair(tmp_path, "n9_9") + data_pair(tmp_path, "9_n9")
+    for path in (paths[0], paths[2]):
+        path.write_text(path.read_text().replace("0.002", "OL"))
+    data = load_thermal(paths)
+    assert process_thermal(data, ThermalSettings(quantities=("S",))).curves[0].seebeck
+    with pytest.raises(ValueError, match="Power.*第 1 行"):
+        process_thermal(data, ThermalSettings(quantities=("κ",)))
+
+
 def test_process_cleaning_roundtrip_and_background(tmp_path):
     data = load_thermal(data_pair(tmp_path, "n9_9") + data_pair(tmp_path, "9_n9"))
     settings = ThermalSettings(span=0, step_oe=50)

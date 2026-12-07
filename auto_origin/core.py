@@ -105,7 +105,10 @@ def discover(folder: Path) -> list[Path]:
 
 
 def load_batch(paths: list[Path]) -> list[Measurement]:
-    data = [read_dat(p) for p in dict.fromkeys(Path(p).resolve() for p in paths)]
+    data = [
+        read_dat(p, required={"Magnetic Field (Oe)", "Moment (emu)"})
+        for p in dict.fromkeys(Path(p).resolve() for p in paths)
+    ]
     return sorted(
         data,
         key=lambda d: (

@@ -22,6 +22,8 @@ class HallJob:
 
     def validate(self, plan):
         inputs = prepare_hall(plan)
+        if not inputs:
+            raise ValueError("未识别到可处理的恒温扫场段。")
         for item in inputs:
             if item.single and not self.include_single:
                 continue

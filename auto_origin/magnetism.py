@@ -75,7 +75,7 @@ def validate_temperatures(data: list[Measurement]) -> None:
         seen.add(item.temperature)
 
 
-def calculate_columns(
+def normalized_moment(
     item: Measurement, sample: Sample, magnetic: MagneticSelection
 ) -> list[list[float]]:
     if (
@@ -85,15 +85,15 @@ def calculate_columns(
         or magnetic.count <= 0
     ):
         raise ValueError("mol 数和磁性原子数必须为有限正数。")
-    field = item.column(item.headers.index("Magnetic Field (Oe)"))
     moment = item.column(item.headers.index("Moment (emu)"))
     molar = [value / sample.moles for value in moment]
     per_atom = [value / magnetic.count for value in molar]
-    return [
-        field,
-        [v / 10000 for v in field],
-        moment,
-        molar,
-        per_atom,
-        [v / 5585 for v in per_atom],
-    ]
+    return [moment, molar, per_atom, [v / 5585 for v in per_atom]]
+
+
+def calculate_columns(
+    item: Measurement, sample: Sample, magnetic: MagneticSelection
+) -> list[list[float]]:
+    normalized = normalized_moment(item, sample, magnetic)
+    field = item.column(item.headers.index("Magnetic Field (Oe)"))
+    return [field, [v / 10000 for v in field], *normalized]

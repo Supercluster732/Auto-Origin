@@ -132,10 +132,12 @@ def read_thermal(path):
     rows = [r for r in rows if any(v.strip() for v in r)]
     if not rows:
         raise ValueError(f"{path.name}：没有测量数据。")
+    shared = [i for i, name in enumerate(headers) if name in required]
     for i, row in enumerate(rows, 1):
         if len(row) != len(headers):
             raise ValueError(f"{path.name}：数据行 {i} 列数不一致。")
-        for value in row:
+        for column in shared:
+            value = row[column]
             try:
                 number = float(value) if value.strip() else math.nan
             except ValueError as exc:
@@ -369,7 +371,18 @@ class ThermalOutput:
 def _column(item, name):
     if name not in item.headers:
         raise ValueError(f"{item.path.name}：缺少计算所需的 {name} 列。")
-    return item.column(item.headers.index(name))
+    column = item.headers.index(name)
+    values = []
+    for row_number, row in enumerate(item.rows, 1):
+        text = row[column].strip()
+        try:
+            value = float(text) if text else math.nan
+        except ValueError as exc:
+            raise ValueError(f"{item.path.name} 的 {name} 第 {row_number} 行含非数值。") from exc
+        if math.isinf(value):
+            raise ValueError(f"{item.path.name} 的 {name} 第 {row_number} 行含无穷值。")
+        values.append(value)
+    return values
 
 
 def background(item, settings=None):

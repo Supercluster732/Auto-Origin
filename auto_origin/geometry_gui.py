@@ -1,5 +1,6 @@
 """Two explicit wiring geometries with fixed physical sample dimensions."""
 
+import math
 import tkinter as tk
 from tkinter import messagebox, ttk
 
@@ -9,6 +10,27 @@ MODES = {
     "out_of_plane": "面外 B∥z；Hall 沿 y 跨宽度",
     "in_plane": "面内 B∥y；Hall 沿 z 跨上下表面",
 }
+
+
+def geometry_ready(geometry, *, rt=False, mr=False, hall=False):
+    if not (rt or mr or hall):
+        return True
+    if geometry is None or len(geometry) != 4:
+        return False
+    mode, t, w, length = geometry
+    if mode not in MODES:
+        return False
+
+    def positive(val):
+        try:
+            number = float(val)
+            return math.isfinite(number) and number > 0
+        except (TypeError, ValueError):
+            return False
+
+    if rt or mr:
+        return positive(t) and positive(w) and positive(length)
+    return positive(w if mode == "in_plane" else t)
 
 
 def draw_geometry(canvas, mode):
@@ -94,10 +116,21 @@ def draw_geometry(canvas, mode):
 
 class GeometryDialog:
     def __init__(
-        self, parent, mode, thickness, width, length, *, is_mr=False, shared=False
+        self,
+        parent,
+        mode,
+        thickness,
+        width,
+        length,
+        *,
+        is_mr=False,
+        is_rt=False,
+        shared=False,
     ):
         self.result = None
         self.is_mr = is_mr
+        self.is_rt = is_rt
+        self.longitudinal = is_mr or is_rt
         self.shared = shared
         self.window = tk.Toplevel(parent)
         self.window.title("尺寸与接线示意 · 核对完整测量构型")
@@ -166,14 +199,18 @@ class GeometryDialog:
             text="Lxx 不是样品总长。仅旋转磁场、测压接线不变时，不可据此切换 Hall 因子。\n这两图只适用于 I 在面内、I⊥B、规则样品和近似均匀电流；不覆盖任意斜场或非标准接触。图中 ± 仅标识两根引线，不规定实际接线极性；Hall 正负号不自动翻转。",
             wraplength=950,
         ).pack(anchor="w")
+        if self.longitudinal and not shared:
+            if is_rt and not is_mr:
+                confirm_text = "已核对纵向电流与测压电极位置（RT 使用绿色纵向测压电极 Ch1）"
+            elif is_rt and is_mr:
+                confirm_text = "已核对实际电流、磁场方向与所选图一致（RT / MR 使用绿色纵向测压电极）"
+            else:
+                confirm_text = "已核对实际电流、磁场方向与所选图一致（MR 使用绿色纵向测压电极）"
+        else:
+            confirm_text = "已核对实际电流、磁场方向与所选图一致，Hall 测压电极也与紫色位置一致"
         ttk.Checkbutton(
             frame,
-            text="已核对实际电流、磁场方向与所选图一致"
-            + (
-                "（MR 使用绿色纵向测压电极）"
-                if is_mr and not shared
-                else "，Hall 测压电极也与紫色位置一致"
-            ),
+            text=confirm_text,
             variable=self.confirmed,
         ).pack(anchor="w", pady=8)
         self.update_formula()
@@ -184,13 +221,19 @@ class GeometryDialog:
 
     def update_formula(self):
         mode = self.mode.get()
-        if not self.is_mr:
+        if not self.longitudinal:
             for i, widget in enumerate(self.dimension_fields):
                 if i == int(mode == "in_plane"):
                     widget.pack(side="left")
                 else:
                     widget.pack_forget()
-        if self.is_mr:
+        else:
+            for widget in self.dimension_fields:
+                if not widget.winfo_manager():
+                    widget.pack(side="left")
+        if self.is_rt and not self.is_mr:
+            text = "RT 纵向电阻率：ρxx [μΩ·cm] = Rxx [Ω] × (w·t/Lxx) [mm] × 10⁵（零场变温使用 Ch1）。"
+        elif self.longitudinal:
             text = "两种构型均为 ρxx [μΩ·cm] = Rxx [Ω] × (w·t/Lxx) [mm] × 10⁵；MR% 的尺寸因子抵消。"
         else:
             dim = "w" if mode == "in_plane" else "t"
@@ -203,9 +246,9 @@ class GeometryDialog:
             t, w, length = [float(v.get() or 0) for v in self.values]
             factor = (
                 t * w / length
-                if self.is_mr and length
+                if self.longitudinal and length
                 else (w if mode == "in_plane" else t)
-                if not self.is_mr
+                if not self.longitudinal
                 else 0
             )
             if factor > 0:
@@ -227,7 +270,7 @@ class GeometryDialog:
 
         try:
             t, w, length = [float(v.get() or 0) for v in self.values]
-            if self.is_mr:
+            if self.longitudinal:
                 MRSettings(
                     thickness_mm=t,
                     width_mm=w,

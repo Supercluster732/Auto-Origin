@@ -56,3 +56,14 @@ def test_invalid_flags_are_rejected(tmp_path, flags):
     )
     with pytest.raises(ValueError, match="必须为 0 或 1"):
         load_electrical([path])
+
+
+@pytest.mark.parametrize("channel", [1, 2])
+def test_single_channel_file_with_its_own_exclusion_flag(tmp_path, channel):
+    path = tmp_path / "single.dat"
+    path.write_text(
+        f"Temperature (K),Field (Oe),Resistance Ch{channel} (Ohms),Exclude_Ch{channel}\n"
+        "2,1000,0.25,1\n2,0,0.3,0\n",
+        encoding="utf-8",
+    )
+    assert marked_plan(load_electrical([path])).excluded == {(0, 0, CHANNELS[channel - 1]): ""}

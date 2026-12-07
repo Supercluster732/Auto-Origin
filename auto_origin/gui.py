@@ -33,6 +33,8 @@ class App:
         self.mr_job = None
         self.cleaning = None
         self.magnetic_cleaning = None
+        self.magnetic_paths = []
+        self.magnetic_marks = {}
         self.selection = None
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.title("Auto Origin · 磁学处理 / 电学数据处理 / 热学数据处理")
@@ -136,6 +138,18 @@ class App:
         )
         self.formula.trace_add("write", self.reset_magnetic)
         self.magnetic.trace_add("write", self.show_magnetic)
+        selector = ttk.Frame(sample)
+        selector.grid(row=4, column=0, columnspan=6, sticky="w", pady=(8, 0))
+        ttk.Label(selector, text="处理项目").pack(side="left")
+        self.magnetic_kinds = {}
+        self.magnetic_options = []
+        for kind, label in (("MH", "MH 磁场扫描"), ("MT", "MT 温度扫描（FC / ZFC）")):
+            enabled = tk.BooleanVar(value=True)
+            self.magnetic_kinds[kind] = enabled
+            option = ttk.Checkbutton(selector, text=label, variable=enabled)
+            option.pack(side="left", padx=8)
+            self.magnetic_options.append(option)
+            enabled.trace_add("write", self.change_magnetic_selection)
         plot_frame = ttk.LabelFrame(
             frame, text="02   预览与绘图", style="Card.TLabelframe", padding=20
         )
@@ -239,11 +253,17 @@ class App:
         ).pack(side="left")
         ttk.Label(
             step2_head,
-            text="默认导入原始数据并切割 RT / 恒温扫场；仅展示已选操作所需参数",
+            text="未勾选项目不做强制要求；可单独勾选 RT / Hall / MR，全不勾选则仅导入原始表并按容差分段切割",
             style="Muted.TLabel",
         ).pack(side="left", padx=(12, 0))
         ops_row = ttk.Frame(step2, style="Card.TFrame")
         ops_row.pack(fill="x")
+        self.rt_enabled = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            ops_row,
+            text="处理 RT（Resistance Ch1）",
+            variable=self.rt_enabled,
+        ).pack(side="left", padx=(0, 24))
         self.hall_enabled = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             ops_row,
@@ -293,7 +313,7 @@ class App:
         self.no_extra_params_frame = ttk.Frame(step3, style="Card.TFrame")
         ttk.Label(
             self.no_extra_params_frame,
-            text="当前仅执行基础导入与分段切割，无需填写构型尺寸或 Hall / MR 参数；如需分析请在步骤 2 勾选。",
+            text="当前仅执行基础导入与分段切割，无需填写构型尺寸或 RT / Hall / MR 参数；如需计算请在步骤 2 勾选。",
             style="Muted.TLabel",
             wraplength=860,
         ).pack(anchor="w")
@@ -398,7 +418,7 @@ class App:
         )
         self.import_button = ttk.Button(
             toolbar,
-            text="一键导入并计算 MH / MT",
+            text="导入并计算所选磁学数据",
             command=self.import_data,
             style="Accent.TButton",
             state="disabled",
@@ -467,10 +487,11 @@ class App:
         )
         details_button.pack(anchor="w")
         self.status.trace_add("write", lambda *_: self.refresh_readiness())
+        self.rt_enabled.trace_add("write", self.on_rt_changed)
         self.hall_enabled.trace_add("write", self.on_hall_changed)
+        self.mr_enabled.trace_add("write", self.on_mr_changed)
         self.ane_enabled.trace_add("write", self.on_ahe_changed)
         for variable in (
-            self.mr_enabled,
             self.zero_field,
             self.temp_tolerance,
         ):
@@ -486,34 +507,114 @@ class App:
         self.calculator.root.lift()
         return self.calculator
 
-    def _has_rt_segments(self):
-        if not self.data:
-            return False
-        key = (
-            tuple(id(item) for item in self.data),
-            self.zero_field.get(),
-            self.temp_tolerance.get(),
-            id(self.selection),
-        )
-        cached = getattr(self, "_rt_segments_cache", None)
-        if cached is not None and cached[0] == key:
-            return cached[1]
-        try:
-            plan = preprocess(self.data, self.get_electrical_settings())
-            if self.selection is not None:
-                from .selection import segment_key
+    def _active_electrical_kinds(self):
+        from .electrical_origin import selected_kinds
 
-                has_rt = any(
-                    seg.kind == "RT"
-                    and self.selection.decisions.get(segment_key(seg), True)
-                    for seg in plan.segments
-                )
-            else:
-                has_rt = any(seg.kind == "RT" for seg in plan.segments)
-        except Exception:
-            has_rt = False
-        self._rt_segments_cache = (key, has_rt)
-        return has_rt
+        return selected_kinds(
+            rt=self.rt_enabled.get(),
+            hall=self.hall_enabled.get(),
+            mr=self.mr_enabled.get(),
+        )
+
+    def _active_electrical_channels(self):
+        from .cleaning import CHANNELS
+
+        channels = []
+        if self.rt_enabled.get() or self.mr_enabled.get():
+            channels.append(CHANNELS[0])
+        if self.hall_enabled.get():
+            channels.append(CHANNELS[1])
+        return tuple(channels) if channels else CHANNELS
+
+    def _sync_field_job_keys(self):
+        if not self.data or (self.hall_job is None and self.mr_job is None):
+            return
+        try:
+            from .hall import prepare_hall
+            from .mr import prepare_mr
+            from .selection import select_plan
+
+            working_data = apply_cleaning(self.data, self.cleaning)
+            raw_plan = preprocess(working_data, self.get_electrical_settings())
+            kinds = self._active_electrical_kinds()
+            if "Field" not in kinds:
+                return
+            if self.selection is not None:
+                self.selection.validate(self.data, raw_plan, kinds=kinds)
+            target_plan = select_plan(raw_plan, self.selection, kinds=kinds)
+            other_kinds = (
+                frozenset(("Field",))
+                if "RT" in kinds
+                else frozenset(("RT", "Field"))
+            )
+            other_plan = select_plan(
+                raw_plan,
+                self.selection
+                if self.selection is not None
+                and {
+                    (s.source, s.start, s.stop)
+                    for s in raw_plan.segments
+                    if s.kind in other_kinds
+                }.issubset(self.selection.decisions)
+                else None,
+                kinds=other_kinds,
+            )
+            for name, prepare in (("hall_job", prepare_hall), ("mr_job", prepare_mr)):
+                job = getattr(self, name)
+                if job is None:
+                    continue
+                try:
+                    target_items = [
+                        i
+                        for i in prepare(target_plan)
+                        if job.include_single or not i.single
+                    ]
+                except ValueError:
+                    continue
+                if set(job.settings) == {i.key for i in target_items}:
+                    continue
+                try:
+                    other_items = [
+                        i
+                        for i in prepare(other_plan)
+                        if job.include_single or not i.single
+                    ]
+                except ValueError:
+                    continue
+                if (
+                    len(other_items) == len(target_items)
+                    and set(job.settings) == {i.key for i in other_items}
+                    and [
+                        (i.temperature, i.source) for i in other_items
+                    ] == [(i.temperature, i.source) for i in target_items]
+                ):
+                    setattr(
+                        self,
+                        name,
+                        replace(
+                            job,
+                            settings={
+                                new.key: job.settings[old.key]
+                                for old, new in zip(other_items, target_items)
+                            },
+                        ),
+                    )
+        except ValueError:
+            return
+
+    def _job_matches_active_plan(self, job):
+        if not self.data:
+            return True
+        try:
+            working_data = apply_cleaning(self.data, self.cleaning)
+            raw_plan = preprocess(working_data, self.get_electrical_settings())
+            plan = require_review(
+                self.data, raw_plan, self.selection, kinds=self._active_electrical_kinds()
+            )
+            job.validate(plan)
+            return True
+        except ValueError:
+            return False
 
     def _hall_job_matches_ahe(self, job):
         if job is None or not job.settings:
@@ -528,10 +629,26 @@ class App:
             setting.slope is None for setting in job.settings.values()
         )
 
+    def on_rt_changed(self, *_):
+        self._sync_field_job_keys()
+        self.refresh_readiness()
+
     def on_hall_changed(self, *_):
-        if not self.hall_enabled.get() and self.ane_enabled.get():
-            self.ane_enabled.set(False)
-            return
+        if not self.hall_enabled.get():
+            if self.assume_equal_resistivity.get():
+                self.assume_equal_resistivity.set(False)
+            if self.ane_enabled.get():
+                self.ane_enabled.set(False)
+                self._sync_field_job_keys()
+                self.refresh_readiness()
+                return
+        self._sync_field_job_keys()
+        self.refresh_readiness()
+
+    def on_mr_changed(self, *_):
+        if not self.mr_enabled.get() and self.assume_equal_resistivity.get():
+            self.assume_equal_resistivity.set(False)
+        self._sync_field_job_keys()
         self.refresh_readiness()
 
     def on_ahe_changed(self, *_):
@@ -558,12 +675,15 @@ class App:
     def refresh_readiness(self):
         import math
 
+        from .geometry_gui import geometry_ready
+
         geometry = self.electrical_geometry
+        rt_on = self.rt_enabled.get()
         hall_on = self.hall_enabled.get()
         mr_on = self.mr_enabled.get()
         ahe_on = self.ane_enabled.get()
-        has_rt = self._has_rt_segments()
-        needs_geometry = hall_on or mr_on or has_rt
+        needs_geometry = rt_on or hall_on or mr_on
+        geo_ready = geometry_ready(geometry, rt=rt_on, mr=mr_on, hall=hall_on)
 
         def paint(label, ready, text):
             label.configure(
@@ -572,10 +692,14 @@ class App:
 
         paint(
             self.geometry_state,
-            geometry is not None,
-            "已核对构型" if geometry else "未设置构型与尺寸",
+            geo_ready,
+            "已核对构型"
+            if geo_ready
+            else "尺寸待补全"
+            if geometry
+            else "未设置构型与尺寸",
         )
-        if mr_on or has_rt:
+        if mr_on or rt_on:
             shown_dims = {"厚度 t", "宽度 w", "间距 Lxx"}
         elif geometry is None:
             shown_dims = {"厚度 t", "宽度 w"}
@@ -611,12 +735,16 @@ class App:
             if not enabled.get():
                 label.configure(text="■ 未启用", foreground="#64748b")
                 continue
+            this_geo_ready = geometry_ready(
+                geometry, mr=(name == "MR"), hall=(name == "Hall")
+            )
             try:
                 ready = (
                     job is not None
                     and job.electrical == self.get_electrical_settings()
-                    and geometry is not None
+                    and this_geo_ready
                     and (name != "Hall" or self._hall_job_matches_ahe(job))
+                    and self._job_matches_active_plan(job)
                 )
             except ValueError:
                 ready = False
@@ -639,24 +767,26 @@ class App:
             else "AHE 未开启：仅计算总 Hall 电阻率 ρxy，不扣除普通 Hall 斜率。"
         )
         if hall_on and mr_on:
-            self.geometry_need_info.set("Hall / MR 共用样品尺寸")
+            self.geometry_need_info.set(
+                "RT / Hall / MR 共用样品尺寸" if rt_on else "Hall / MR 共用样品尺寸"
+            )
             transverse = "ρzz" if geometry and geometry[0] == "in_plane" else "ρyy"
             self.sigma_option.configure(
                 text=f"假设 ρxx = {transverse}，计算电导率 σ（Hall 与 MR 需使用相同插值网格）",
-                state="normal" if geometry else "disabled",
+                state="normal" if geo_ready else "disabled",
             )
-        elif mr_on and has_rt:
+        elif mr_on and rt_on:
             self.geometry_need_info.set("MR 与 RT 电阻率需要 t、w、Lxx")
         elif mr_on:
             self.geometry_need_info.set("MR 电阻率需要 t、w、Lxx")
-        elif hall_on and has_rt:
+        elif hall_on and rt_on:
             self.geometry_need_info.set("Hall 需核对构型；RT 电阻率需要 t、w、Lxx")
         elif hall_on:
             self.geometry_need_info.set(
                 "Hall 电阻率需核对构型与样品尺寸（面外用 t，面内用 w）"
             )
-        elif has_rt:
-            self.geometry_need_info.set("检测到 RT 段：计算 RT 电阻率需要 t、w、Lxx")
+        elif rt_on:
+            self.geometry_need_info.set("RT 电阻率需要 t、w、Lxx")
         else:
             self.geometry_need_info.set("")
 
@@ -683,8 +813,12 @@ class App:
 
         if not self.data:
             self.electrical_next_step.set("下一步：在下方选择电学 DAT 文件")
-        elif needs_geometry and geometry is None:
-            self.electrical_next_step.set("下一步：请设置共用构型与尺寸")
+        elif needs_geometry and not geo_ready:
+            self.electrical_next_step.set(
+                "下一步：请补全共用构型与尺寸"
+                if geometry
+                else "下一步：请设置共用构型与尺寸"
+            )
         elif hall_on and not hall_ready:
             self.electrical_next_step.set("下一步：请配置并保存 Hall 参数")
         elif mr_on and not mr_ready:
@@ -748,7 +882,7 @@ class App:
         else:
             self.sample_frame.pack(fill="x", before=self.data_card)
             self.plot_frame.pack(fill="x", pady=(12, 0), before=self.data_card)
-            self.import_button.configure(text="一键导入并计算 MH / MT")
+            self.import_button.configure(text="导入并计算所选磁学数据")
             self.formula_hint.set("MH：每组 6 列，空 1 列；MT：每组 8 列，空 1 列。")
         self.load([])
 
@@ -764,12 +898,16 @@ class App:
         from .geometry_gui import GeometryDialog
 
         initial = self.electrical_geometry or ("out_of_plane", "", "", "")
-        longitudinal = self.mr_enabled.get() or self._has_rt_segments()
+        rt_on = self.rt_enabled.get()
+        mr_on = self.mr_enabled.get()
+        hall_on = self.hall_enabled.get()
+        longitudinal = mr_on or rt_on
         dialog = GeometryDialog(
             self.root,
             *initial,
-            is_mr=longitudinal,
-            shared=longitudinal and self.hall_enabled.get(),
+            is_mr=mr_on,
+            is_rt=rt_on,
+            shared=longitudinal and hall_on,
         )
         self.root.wait_window(dialog.window)
         if dialog.result is None:
@@ -829,10 +967,15 @@ class App:
                 self.data,
                 preprocess(self.data, self.get_electrical_settings()),
                 self.selection,
+                kinds=self._active_electrical_kinds(),
             )
 
             dialog = CleaningDialog(
-                self.root, self.data, self.get_electrical_settings(), self.cleaning
+                self.root,
+                self.data,
+                self.get_electrical_settings(),
+                self.cleaning,
+                preferred_channel=self._active_electrical_channels()[0],
             )
             self.root.wait_window(dialog.window)
             if dialog.result is not None:
@@ -853,16 +996,31 @@ class App:
         if self.task is not None:
             return
         try:
+            from .cleaning import data_signatures
+            from .selection import segment_key
             from .selection_gui import SelectionDialog
 
             plan = preprocess(self.data, self.get_electrical_settings())
             previous = self.selection
             if previous:
-                try:
-                    previous.validate(self.data, plan)
-                except ValueError:
+                all_keys = {
+                    segment_key(s)
+                    for s in plan.segments
+                    if s.kind != "Unassigned"
+                }
+                if (
+                    previous.signatures != data_signatures(self.data)
+                    or previous.settings != plan.settings
+                    or not set(previous.decisions).issubset(all_keys)
+                ):
                     previous = None
-            dialog = SelectionDialog(self.root, plan, previous)
+            dialog = SelectionDialog(
+                self.root,
+                plan,
+                previous,
+                kinds=self._active_electrical_kinds(),
+                channels=self._active_electrical_channels(),
+            )
             self.root.wait_window(dialog.window)
             if dialog.result is not None and dialog.result != self.selection:
                 self.selection = dialog.result
@@ -902,12 +1060,18 @@ class App:
         if self.task is not None:
             return
         try:
+            from .electrical_origin import selected_kinds
             from .hall_gui import HallDialog, MRDialog
 
+            kinds = selected_kinds(
+                rt=self.rt_enabled.get(),
+                hall=(kind == "Hall") or self.hall_enabled.get(),
+                mr=(kind == "MR") or self.mr_enabled.get(),
+            )
             plan = preprocess(
                 apply_cleaning(self.data, self.cleaning), self.get_electrical_settings()
             )
-            plan = require_review(self.data, plan, self.selection)
+            plan = require_review(self.data, plan, self.selection, kinds=kinds)
             job_attr = "mr_job" if kind == "MR" else "hall_job"
             enabled = self.mr_enabled if kind == "MR" else self.hall_enabled
             dialog_type = MRDialog if kind == "MR" else HallDialog
@@ -1024,9 +1188,21 @@ class App:
         if paths:
             self.load([Path(p) for p in paths if Path(p).suffix.lower() == ".dat"])
 
-    def load(self, paths):
+    def change_magnetic_selection(self, *_):
+        if self.task is None and not (self.is_thermal() or self.is_electrical()):
+            self.load(self.magnetic_paths, keep_magnetic_marks=True)
+
+    def load(self, paths, *, keep_magnetic_marks=False):
         if self.task is not None:
             return
+        if keep_magnetic_marks and self.magnetic_cleaning:
+            plan = self.magnetic_cleaning
+            for (source, row, channel), reason in plan.excluded.items():
+                key = (self.data[source].path, plan.signatures[source])
+                self.magnetic_marks.setdefault(key, {})[row, channel] = reason
+        if not keep_magnetic_marks:
+            self.magnetic_marks.clear()
+        self.magnetic_paths = list(paths) if not (self.is_thermal() or self.is_electrical()) else []
         self.magnetic_cleaning = None
         self.magnetic_cleaning_info.set("未人工剔除；原始数据完整保留")
         self.assume_equal_resistivity.set(False)
@@ -1051,7 +1227,7 @@ class App:
                 if self.is_thermal()
                 else load_electrical(paths)
                 if self.is_electrical()
-                else load_all(paths)
+                else load_all(self.magnetic_paths, self.selected_magnetic_kinds())
             )
             if self.is_electrical():
                 from .marked_dat import marked_plan
@@ -1104,11 +1280,29 @@ class App:
                 self.import_button.configure(state="normal")
             return
         mh_count = sum(measurement_kind(item.path) == "MH" for item in self.data)
-        self.status.set(
-            f"已检查 MH {mh_count} 个、MT {len(self.data) - mh_count} 个，共 {sum(len(item.rows) for item in self.data)} 行。将写入同一文件夹并分别生成汇总表。"
-        )
+        if self.magnetic_marks and self.data:
+            from .cleaning import data_signatures
+            from .magnetic_cleaning import MagneticCleaningPlan
+
+            signatures = data_signatures(self.data)
+            excluded = {}
+            for i, item in enumerate(self.data):
+                marks = self.magnetic_marks.pop((item.path, signatures[i]), {})
+                excluded.update({(i, row, col): reason for (row, col), reason in marks.items()})
+            if excluded:
+                self.magnetic_cleaning = MagneticCleaningPlan(signatures, excluded)
+                self.magnetic_cleaning_info.set(f"已人工剔除 {len(excluded)} 个磁矩值")
+        if not self.selected_magnetic_kinds():
+            self.status.set("请选择需要处理的 MH 或 MT。")
+        elif self.data:
+            self.status.set(f"本次处理 MH {mh_count} 个、MT {len(self.data) - mh_count} 个。")
+        else:
+            self.status.set("请选择与勾选项目相符的磁学文件。")
         if self.data:
             self.import_button.configure(state="normal")
+
+    def selected_magnetic_kinds(self):
+        return {kind for kind, enabled in self.magnetic_kinds.items() if enabled.get()}
 
     def close(self):
         if self.task is not None:
@@ -1137,17 +1331,40 @@ class App:
                 )
                 sample = magnetic = None
             elif self.is_electrical():
+                from .electrical_origin import (
+                    _extract_rt_dimensions,
+                    output_columns,
+                    validate_rt_plan,
+                    validate_shared_geometry,
+                )
+
                 settings = self.get_electrical_settings()
-                plan = preprocess(apply_cleaning(self.data, self.cleaning), settings)
-                plan = require_review(self.data, plan, self.selection)
+                rt_on = self.rt_enabled.get()
+                hall_on = self.hall_enabled.get()
+                mr_on = self.mr_enabled.get()
+                preprocess_only = not (rt_on or hall_on or mr_on)
+                kinds = self._active_electrical_kinds()
+                working_data = apply_cleaning(self.data, self.cleaning)
+                raw_plan = preprocess(working_data, settings)
+                plan = require_review(
+                    self.data, raw_plan, self.selection, kinds=kinds
+                )
+                for seg in plan.segments:
+                    output_columns(
+                        self.data[seg.source],
+                        seg.kind,
+                        hall=hall_on,
+                        mr=mr_on,
+                        preprocess_only=preprocess_only,
+                    )
                 sample = magnetic = None
                 self.status.set(
                     f"识别 {len(plan.temperatures)} 个扫场温度，待检查 {plan.unassigned_rows} 行。"
                 )
                 jobs = {}
                 for kind, enabled, job in (
-                    ("Hall", self.hall_enabled.get(), self.hall_job),
-                    ("MR", self.mr_enabled.get(), self.mr_job),
+                    ("Hall", hall_on, self.hall_job),
+                    ("MR", mr_on, self.mr_job),
                 ):
                     if enabled:
                         if job is None or job.electrical != settings:
@@ -1162,24 +1379,42 @@ class App:
                         jobs[kind.lower()] = job
                 if self.ane_enabled.get() and "hall" not in jobs:
                     raise ValueError("请先勾选并设置 Hall，再启用反常霍尔汇总 AHE。")
-                if any(seg.kind == "RT" for seg in plan.segments):
-                    from .rt_origin import resistivity_factor
-
-                    resistivity_factor(
-                        self.electrical_geometry[1:]
-                        if self.electrical_geometry
-                        else None
-                    )
+                if rt_on:
+                    validate_rt_plan(working_data, plan)
+                sigma_on = (
+                    self.assume_equal_resistivity.get()
+                    and "hall" in jobs
+                    and "mr" in jobs
+                )
+                geometry = (
+                    self.electrical_geometry
+                    if (rt_on or hall_on or mr_on)
+                    else None
+                )
+                validate_shared_geometry(
+                    geometry,
+                    rt_dimensions=(
+                        _extract_rt_dimensions(geometry, jobs.get("mr")) if rt_on else None
+                    ),
+                    rt_active=rt_on,
+                    has_rt_segments=any(seg.kind == "RT" for seg in plan.segments),
+                    hall_job=jobs.get("hall"),
+                    mr_job=jobs.get("mr"),
+                    assume_equal_resistivity=sigma_on,
+                )
                 settings = ElectricalJob(
                     settings,
                     **jobs,
-                    ane=self.ane_enabled.get(),
-                    assume_equal_resistivity=self.assume_equal_resistivity.get() and "hall" in jobs and "mr" in jobs,
-                    geometry=self.electrical_geometry,
+                    ane=self.ane_enabled.get() and "hall" in jobs,
+                    assume_equal_resistivity=sigma_on,
+                    geometry=geometry,
                     cleaning=self.cleaning,
                     selection=self.selection,
+                    rt=rt_on,
                 )
             else:
+                if not self.data or not self.selected_magnetic_kinds():
+                    raise ValueError("请选择要处理的磁学项目和对应文件。")
                 sample = self.get_sample()
                 magnetic = select_magnetic(sample, self.magnetic.get())
                 from .magnetic_cleaning import MagneticJob
@@ -1195,6 +1430,8 @@ class App:
             return
         self.task_result = None
         self.last_progress = "后台任务已启动"
+        for option in self.magnetic_options:
+            option.state(["disabled"])
         self.progress_time = time.monotonic()
         self.import_button.configure(state="disabled")
         self.mode_box.configure(state="disabled")
@@ -1237,6 +1474,8 @@ class App:
         self.import_button.configure(state="normal" if self.data else "disabled")
         if hasattr(self, "mode_box"):
             self.mode_box.configure(state="readonly")
+        for option in getattr(self, "magnetic_options", ()):
+            option.state(["!disabled"])
         result = self.task_result
         if result and result[0] == "done" and exitcode == 0:
             results = result[1]

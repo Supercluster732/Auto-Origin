@@ -406,3 +406,506 @@ def test_origin_books_sheets_and_lossless_partition(
     assert selected_book[0].columns[0] == [-100, -50, 0, 50, 100]
     audit = next(b for b in books if b.lname == "Preprocess_Index")["Segment_Selection"]
     assert audit.columns[6] == ["Keep", "Exclude", "Keep"]
+
+
+def _fake_origin(monkeypatch):
+    books = []
+    monkeypatch.setattr(
+        "auto_origin.transport_origin.plot_transport",
+        lambda name, curves, ylabel: name + "Graph",
+    )
+    monkeypatch.setattr(
+        "auto_origin.transport_origin.write_sigma",
+        lambda book, *args, **kwargs: SimpleNamespace(
+            name="sigma", get_book=lambda: book
+        ),
+    )
+
+    class Sheet:
+        def __init__(self):
+            self.columns = {}
+            self.metadata = {}
+            self.name = "Data"
+            self.cols = 0
+
+        def from_list(self, index, values, **kwargs):
+            self.columns[index] = values
+            self.metadata[index] = kwargs
+
+        def to_list(self, col):
+            return self.columns.get(col, [])
+
+        def set_label(self, *args):
+            pass
+
+        def set_formula(self, *args):
+            pass
+
+    class Book(list):
+        def __init__(self, label):
+            super().__init__([Sheet()])
+            self.lname = label
+            self.name = f"Book{len(books)}"
+
+        def set_int(self, *args):
+            pass
+
+        def __getitem__(self, index):
+            if isinstance(index, str):
+                return next(sheet for sheet in self if sheet.name == index)
+            return super().__getitem__(index)
+
+        def add_sheet(self, name="Sheet"):
+            sheet = Sheet()
+            sheet.name = name
+            self.append(sheet)
+            return sheet
+
+    def new_book(kind, lname):
+        book = Book(lname)
+        books.append(book)
+        return book
+
+    op = SimpleNamespace(
+        attach=Mock(),
+        detach=Mock(),
+        set_show=Mock(),
+        new_book=new_book,
+        pe=SimpleNamespace(
+            cd=Mock(),
+            root_folder=lambda: SimpleNamespace(path="/"),
+            mkdir=lambda name: "/test",
+        ),
+    )
+    plot_rt_mock = Mock(return_value=SimpleNamespace(name="RTGraph"))
+    monkeypatch.setattr("auto_origin.electrical_origin.plot_rt", plot_rt_mock)
+    monkeypatch.setitem(sys.modules, "originpro", op)
+    return op, books, plot_rt_mock
+
+
+def test_rt_only_ch1_only_ignores_broken_duplicate_field_segments(monkeypatch):
+    op, books, plot_rt_mock = _fake_origin(monkeypatch)
+    # Ch1-only input, mixed with duplicate & multi-turn invalid Field sweeps.
+    rows = [
+        *[[str(300 - i * 50), "0.2", str(1.0 + 0.1 * i)] for i in range(6)],
+        *[["2", str(b), "bad_in_field"] for b in [100, 0, -100, 0, 100, 0, -100]],
+    ]
+    item1 = Measurement(
+        Path("rt_ch1.dat"),
+        ["Temperature (K)", "Field (Oe)", "Resistance Ch1 (Ohms)"],
+        rows,
+        "utf-8",
+        None,
+    )
+    item2 = Measurement(
+        Path("dup_field.dat"),
+        ["Temperature (K)", "Field (Oe)", "Resistance Ch1 (Ohms)"],
+        [["2", str(b), "2.0"] for b in [100, 50, 0, -50, -100]],
+        "utf-8",
+        None,
+    )
+    result = import_electrical(
+        [item1, item2],
+        geometry=("out_of_plane", 0.2, 1.0, 2.0),
+        rt=True,
+    )["电学数据处理"]
+    assert len(result.raw_books) == 2
+    assert list(result.split_books) == ["RT"]
+    assert result.rt_graph == "RTGraph"
+    assert not result.hall_sheets and not result.mr_sheets
+    plot_rt_mock.assert_called_once()
+    rt_sheet = next(b for b in books if b.lname == "RT")[0]
+    assert rt_sheet.name == "F1_S1"
+    assert rt_sheet.cols == 2
+    assert rt_sheet.columns[0] == [300, 250, 200, 150, 100, 50]
+    raw1 = next(b for b in books if b.lname.startswith("Raw_1"))[0]
+    assert raw1.cols == 3
+    assert len(raw1.columns[0]) == len(rows)
+    op.detach.assert_called_once()
+
+
+def test_rt_validation_fails_before_origin_when_invalid(monkeypatch):
+    op, _, _ = _fake_origin(monkeypatch)
+    # No RT segments in field-only file when rt=True.
+    field_only = Measurement(
+        Path("field.dat"),
+        ["Temperature (K)", "Field (Oe)", "Resistance Ch1 (Ohms)"],
+        [["2", str(b), "1.0"] for b in [100, 50, 0, -50, -100]],
+        "utf-8",
+        None,
+    )
+    with pytest.raises(ValueError, match="RT 变温段"):
+        import_electrical(
+            [field_only], geometry=("out_of_plane", 0.2, 1.0, 2.0), rt=True
+        )
+    # RT segment with Ch2-only headers.
+    ch2_rt = Measurement(
+        Path("ch2_rt.dat"),
+        ["Temperature (K)", "Field (Oe)", "Resistance Ch2 (Ohms)"],
+        [[str(300 - i * 50), "0", "0.5"] for i in range(6)],
+        "utf-8",
+        None,
+    )
+    with pytest.raises(ValueError, match="Resistance Ch1"):
+        import_electrical([ch2_rt], geometry=("out_of_plane", 0.2, 1.0, 2.0), rt=True)
+    # RT segment with non-numeric Ch1.
+    bad_rt = Measurement(
+        Path("bad_rt.dat"),
+        ["Temperature (K)", "Field (Oe)", "Resistance Ch1 (Ohms)"],
+        [[str(300 - i * 50), "0", "bad" if i == 2 else "1.0"] for i in range(6)],
+        "utf-8",
+        None,
+    )
+    with pytest.raises(ValueError, match="非数值"):
+        import_electrical([bad_rt], geometry=("out_of_plane", 0.2, 1.0, 2.0), rt=True)
+    # Missing RT geometry.
+    good_rt = Measurement(
+        Path("good_rt.dat"),
+        ["Temperature (K)", "Field (Oe)", "Resistance Ch1 (Ohms)"],
+        [[str(300 - i * 50), "0", "1.0"] for i in range(6)],
+        "utf-8",
+        None,
+    )
+    with pytest.raises(ValueError, match="RT"):
+        import_electrical([good_rt], rt=True)
+    op.attach.assert_not_called()
+
+
+@pytest.mark.parametrize("with_ahe", [False, True])
+def test_hall_only_ch2_only_and_mixed_rt_unselected_anomalies(monkeypatch, with_ahe):
+    from auto_origin.cleaning import data_signatures
+    from auto_origin.hall import HallSettings, prepare_hall
+    from auto_origin.hall_origin import HallJob
+    from auto_origin.selection import SegmentSelection, require_review, segment_key
+
+    op, books, plot_rt_mock = _fake_origin(monkeypatch)
+    monkeypatch.setattr(
+        "auto_origin.electrical_origin.plot_ane",
+        Mock(return_value=SimpleNamespace(name="AHEGraph")),
+    )
+
+    def write_hall_stub(book, item, settings, number=1):
+        sheet = book.add_sheet("Hall" if number == 1 else f"Hall_{number}")
+        sheet.from_list(17, [-1.0, 0.0, 1.0])
+        sheet.from_list(19, [-2.0, 0.0, 2.0])
+        if with_ahe:
+            sheet.from_list(20, [-0.5, 0.0, 0.5])
+            sheet.from_list(24, [2.0, 0.0, -2.0])
+            sheet.from_list(25, [0.5, 0.0, -0.5])
+        return sheet.name
+
+    monkeypatch.setattr("auto_origin.hall_origin.write_hall", write_hall_stub)
+
+    sweeps = [10000, 5000, 0, -5000, -10000, -5000, 0, 5000, 10000]
+    # File 1: ONLY Ch2 (no Ch1 at all!) + RT cooling ramp + 2K Field + 1 Unassigned row.
+    f1 = Measurement(
+        Path("hall1.dat"),
+        ["Temperature (K)", "Field (Oe)", "Resistance Ch2 (Ohms)"],
+        [
+            *[[str(300 - i * 50), "0", str(0.01 * i)] for i in range(6)],
+            ["nan", "0", "0.1"],
+            *[["2", str(b), str(0.001 * b / 1000)] for b in sweeps],
+        ],
+        "utf-8",
+        None,
+    )
+    # File 2: Ch2 + corrupt Ch1 + duplicate RT + duplicate 2K Field (to be excluded in review).
+    f2 = Measurement(
+        Path("hall2.dat"),
+        [
+            "Temperature (K)",
+            "Field (Oe)",
+            "Resistance Ch1 (Ohms)",
+            "Resistance Ch2 (Ohms)",
+        ],
+        [
+            *[[str(300 - i * 50), "0", "corrupt_ch1", "0.1"] for i in range(6)],
+            *[["2", str(b), "corrupt_ch1", str(0.002 * b / 1000)] for b in sweeps],
+        ],
+        "utf-8",
+        None,
+    )
+    data = [f1, f2]
+    raw_plan = preprocess(data)
+    field_decisions = {
+        segment_key(s): s.source == 0
+        for s in raw_plan.segments
+        if s.kind == "Field"
+    }
+    selection = SegmentSelection(
+        data_signatures(data), raw_plan.settings, field_decisions
+    )
+    active_plan = require_review(data, raw_plan, selection, kinds={"Field"})
+    (hall_item,) = prepare_hall(active_plan)
+    assert hall_item.key == "F1_S2"  # S1 is the Unassigned row in f1; RT was dropped.
+    hall_cfg = HallSettings(
+        thickness_mm=0.15,
+        width_mm=0.0,
+        geometry_mode="out_of_plane",
+        points=3,
+        start_oe=-10000,
+        end_oe=10000,
+        slope_mode="manual" if with_ahe else "off",
+        slope=0.1 if with_ahe else None,
+    )
+    hall_job = HallJob(raw_plan.settings, {hall_item.key: hall_cfg})
+    result = import_electrical(
+        data,
+        hall_job=hall_job,
+        ane_summary=with_ahe,
+        selection=selection,
+        geometry=("out_of_plane", "0.15", "", ""),
+        rt=False,
+    )["电学数据处理"]
+
+    assert "RT" not in result.split_books
+    assert set(result.split_books) == {"Unassigned", "2K"}
+    assert result.rt_graph is None
+    plot_rt_mock.assert_not_called()
+    book_2k = next(b for b in books if b.lname == "2K")
+    assert book_2k[0].name == hall_item.key
+    assert book_2k[0].cols == 2  # Field + Ch2 only!
+    assert result.hall_sheets == [f"[{book_2k.name}]Hall"]
+    assert not result.mr_sheets
+    if with_ahe:
+        assert result.ane_book is not None
+        assert result.ane_graph == "AHEGraph"
+    else:
+        assert result.ane_book is None
+        assert result.ane_graph is None
+    audit = next(b for b in books if b.lname == "Preprocess_Index")["Segment_Selection"]
+    assert audit.columns[6] == [
+        "Unselected",
+        "Unassigned",
+        "Keep",
+        "Unselected",
+        "Exclude",
+    ]
+
+
+def test_mr_only_ch1_only_and_preprocess_only_modes(monkeypatch):
+    from auto_origin.mr import MRSettings, prepare_mr
+    from auto_origin.mr_origin import MRJob
+    from auto_origin.selection import require_review
+
+    op, books, plot_rt_mock = _fake_origin(monkeypatch)
+    monkeypatch.setattr(
+        "auto_origin.mr_origin.write_mr",
+        lambda book, item, settings, number=1: book.add_sheet("MR").name,
+    )
+    sweeps = [10000, 5000, 0, -5000, -10000]
+    # Ch1-only file with 2 unreviewed RT segments (even with corrupt Ch1 in RT!).
+    f1 = Measurement(
+        Path("mr1.dat"),
+        ["Temperature (K)", "Field (Oe)", "Resistance Ch1 (Ohms)"],
+        [
+            *[[str(300 - i * 50), "0", "bad_rt"] for i in range(6)],
+            *[["2", str(b), str(10 + abs(b) / 10000)] for b in sweeps],
+        ],
+        "utf-8",
+        None,
+    )
+    f2 = Measurement(
+        Path("rt_extra.dat"),
+        ["Temperature (K)", "Field (Oe)", "Resistance Ch1 (Ohms)"],
+        [[str(300 - i * 50), "0", "bad_rt"] for i in range(6)],
+        "utf-8",
+        None,
+    )
+    data = [f1, f2]
+    raw_plan = preprocess(data)
+    field_plan = require_review(data, raw_plan, None, kinds={"Field"})
+    (mr_item,) = prepare_mr(field_plan)
+    assert mr_item.key == "F1_S1"
+    mr_cfg = MRSettings(
+        thickness_mm=0.2,
+        width_mm=1.0,
+        length_mm=2.0,
+        points=3,
+        start_oe=-10000,
+        end_oe=10000,
+    )
+    mr_job = MRJob(raw_plan.settings, {mr_item.key: mr_cfg})
+    result = import_electrical(
+        data,
+        mr_job=mr_job,
+        geometry=("out_of_plane", "0.2", "1.0", "2.0"),
+        rt=False,
+    )["电学数据处理"]
+    assert list(result.split_books) == ["2K"]
+    assert result.rt_graph is None
+    plot_rt_mock.assert_not_called()
+    book_2k = next(b for b in books if b.lname == "2K")
+    assert book_2k[0].cols == 2  # Field + Ch1 only!
+    assert result.mr_sheets == [f"[{book_2k.name}]MR"]
+
+    # Preprocess-only (rt=False, no jobs, no geometry) on Ch2-only file.
+    books.clear()
+    ch2_only = Measurement(
+        Path("ch2_only.dat"),
+        ["Temperature (K)", "Field (Oe)", "Resistance Ch2 (Ohms)"],
+        [
+            *[[str(300 - i * 50), "0", "0.2"] for i in range(6)],
+            *[["2", str(b), "0.3"] for b in sweeps],
+        ],
+        "utf-8",
+        None,
+    )
+    prep_res = import_electrical([ch2_only], rt=False)["电学数据处理"]
+    assert list(prep_res.split_books) == ["RT", "2K"]
+    assert prep_res.rt_graph is None
+    assert next(b for b in books if b.lname == "2K")[0].cols == 2
+
+
+def test_worker_electrical_dispatch_forwards_rt_flag(monkeypatch, tmp_path):
+    from auto_origin import worker
+    from auto_origin.electrical_origin import ElectricalJob
+    from auto_origin.hall_origin import HallJob
+    from auto_origin.mr_origin import MRJob
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    calls = []
+
+    def fake_import(data, settings=None, **kwargs):
+        calls.append((settings, kwargs))
+        return {"电学数据处理": SimpleNamespace(folder="/ok")}
+
+    monkeypatch.setattr("auto_origin.electrical_origin.import_electrical", fake_import)
+
+    def run_one(job):
+        events = SimpleNamespace(sent=[], closed=False)
+        events.send = lambda msg: events.sent.append(msg)
+        events.close = lambda: setattr(events, "closed", True)
+        worker.run_import(events, ["d"], None, None, job)
+        assert events.sent[-1][0] == "done"
+
+    es = ElectricalSettings()
+    run_one(ElectricalJob(es, rt=True, geometry=("out_of_plane", 0.1, 1, 2)))
+    assert calls[-1][1]["rt"] is True
+    run_one(ElectricalJob(es, rt=False))
+    assert calls[-1][1]["rt"] is False
+    run_one(HallJob(es, {}))
+    assert calls[-1][1]["rt"] is False and calls[-1][1]["hall_job"] is not None
+    run_one(MRJob(es, {}))
+    assert calls[-1][1]["rt"] is False and calls[-1][1]["mr_job"] is not None
+    run_one(es)
+    assert calls[-1][1]["rt"] is False
+
+
+def _run_gui_electrical_switches_check(tmp_dir):
+    import tkinter as tk
+    from unittest.mock import patch
+
+    from auto_origin.cleaning_gui import CleaningDialog
+    from auto_origin.gui import App
+    from auto_origin.hall import HallSettings
+    from auto_origin.hall_origin import HallJob
+
+    ch2_path = Path(tmp_dir) / "hall_mixed.dat"
+    ch2_path.write_text(
+        "Temperature (K),Field (Oe),Resistance Ch2 (Ohms)\n"
+        + "".join(f"{300 - i * 50},0,{0.1 + 0.01 * i}\n" for i in range(6))
+        + "".join(
+            f"2,{b},{0.001 * b / 1000}\n"
+            for b in [10000, 5000, 0, -5000, -10000, -5000, 0, 5000, 10000]
+        ),
+        encoding="utf-8",
+    )
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        app = App(root)
+        app.mode.set("电学数据处理")
+        app.change_mode()
+        assert not app.rt_enabled.get()
+        assert not app.hall_enabled.get()
+        assert not app.mr_enabled.get()
+        assert not app.ane_enabled.get()
+
+        app.load([ch2_path])
+        assert app.no_extra_params_frame.winfo_manager()
+        assert not app.geometry_section.winfo_manager()
+        assert "准备就绪" in app.electrical_next_step.get()
+
+        cleaner = CleaningDialog(
+            root, app.data, preferred_channel="Resistance Ch2 (Ohms)"
+        )
+        cleaner.window.withdraw()
+        assert cleaner.channel == "Resistance Ch2 (Ohms)"
+        assert cleaner.points
+        cleaner.selected_rows = {6}
+        cleaner.mark()
+        assert (0, 6, "Resistance Ch2 (Ohms)") in cleaner.editor.excluded
+        cleaner.cancel()
+
+        app.hall_enabled.set(True)
+        app.electrical_geometry = ("out_of_plane", "0.15", "", "")
+        app.refresh_readiness()
+        assert "已核对构型" in app.geometry_state.cget("text")
+
+        hall_cfg = HallSettings(
+            thickness_mm=0.15,
+            geometry_mode="out_of_plane",
+            points=3,
+            start_oe=-10000,
+            end_oe=10000,
+            slope_mode="off",
+        )
+        app.hall_job = HallJob(app.get_electrical_settings(), {"F1_S1": hall_cfg})
+        app.refresh_readiness()
+        assert "准备就绪" in app.electrical_next_step.get()
+
+        launched = []
+
+        def fake_start(data, sample, magnetic, settings):
+            launched.append(settings)
+            proc = SimpleNamespace(
+                is_alive=lambda: False,
+                exitcode=0,
+                join=lambda timeout=None: None,
+                close=lambda: None,
+            )
+            ev = SimpleNamespace(poll=lambda: False, close=lambda: None)
+            return proc, ev
+
+        with (
+            patch("auto_origin.gui.start_import", fake_start),
+            patch.object(root, "after", lambda *args: None),
+        ):
+            app.import_data()
+        assert len(launched) == 1
+        assert launched[-1].rt is False
+        assert list(launched[-1].hall.settings) == ["F1_S1"]
+        app.task = None
+
+        app.rt_enabled.set(True)
+        assert list(app.hall_job.settings) == ["F1_S2"]
+        assert "尺寸待补全" in app.geometry_state.cget("text")
+        with patch("auto_origin.gui.messagebox.showerror") as err:
+            app.import_data()
+            err.assert_called_once()
+        app.rt_enabled.set(False)
+        assert list(app.hall_job.settings) == ["F1_S1"]
+
+        app.mr_enabled.set(True)
+        app.ane_enabled.set(True)
+        app.assume_equal_resistivity.set(True)
+        app.hall_enabled.set(False)
+        assert not app.ane_enabled.get()
+        assert not app.assume_equal_resistivity.get()
+    finally:
+        root.destroy()
+
+
+def test_gui_electrical_switches_consistency_and_single_channel_cleaning(tmp_path):
+    import subprocess
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"from tests.test_electrical import _run_gui_electrical_switches_check; _run_gui_electrical_switches_check({str(tmp_path)!r})",
+        ],
+        check=True,
+    )

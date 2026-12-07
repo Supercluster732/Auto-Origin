@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .core import Measurement, Sample, read_dat
-from .magnetism import MagneticSelection, calculate_columns
+from .magnetism import MagneticSelection, normalized_moment
 
 
 @dataclass(frozen=True)
@@ -68,7 +68,10 @@ def sort_mt(data: list[Measurement]) -> list[Measurement]:
 
 def load_mt(paths: list[Path]) -> list[Measurement]:
     return sort_mt(
-        [read_dat(p) for p in dict.fromkeys(Path(p).resolve() for p in paths)]
+        [
+            read_dat(p, required={"Temperature (K)", "Moment (emu)"})
+            for p in dict.fromkeys(Path(p).resolve() for p in paths)
+        ]
     )
 
 
@@ -76,8 +79,7 @@ def calculate_mt_columns(
     item: Measurement, sample: Sample, magnetic: MagneticSelection
 ) -> list[list[float]]:
     info = mt_info(item.path)
-    # Reuse normalization and denominator validation from MH.
-    _, _, moment, molar, per_atom, bohr = calculate_columns(item, sample, magnetic)
+    moment, molar, per_atom, bohr = normalized_moment(item, sample, magnetic)
     temperature = item.column(item.headers.index("Temperature (K)"))
     chi = [value / info.field_oe for value in per_atom]
     inverse = [

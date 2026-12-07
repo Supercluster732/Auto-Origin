@@ -41,11 +41,13 @@ class CleaningDialog:
         *,
         magnetic=False,
         thermal=False,
+        preferred_channel=None,
     ):
         from .magnetic_cleaning import MagneticCleaningPlan
 
         self.magnetic = magnetic
         self.thermal = thermal
+        self.preferred_channel = preferred_channel
         self.plan_type = MagneticCleaningPlan if magnetic else CleaningPlan
         if thermal:
             from .thermal import ThermalCleaningPlan
@@ -119,15 +121,15 @@ class CleaningDialog:
         self.channel_box.pack(side="left", padx=(0, 8))
         self.channel_box.bind("<<ComboboxSelected>>", self.change_region)
         self.axis = tk.StringVar(value="原始数据行号")
-        axis_box = ttk.Combobox(
+        self.axis_box = ttk.Combobox(
             filters,
             textvariable=self.axis,
             state="readonly",
             width=15,
             values=["原始数据行号", "磁场 (T)", "温度 (K)"],
         )
-        axis_box.pack(side="left")
-        axis_box.bind("<<ComboboxSelected>>", lambda *_: self.refresh_points())
+        self.axis_box.pack(side="left")
+        self.axis_box.bind("<<ComboboxSelected>>", lambda *_: self.refresh_points())
 
         navigation = ttk.Frame(frame)
         navigation.pack(fill="x", pady=(8, 3))
@@ -359,6 +361,13 @@ class CleaningDialog:
                 return
         self.source = self.file_box.current()
         item = self.data[self.source]
+        if self.magnetic:
+            axes = ["原始数据行号"]
+            if "Magnetic Field (Oe)" in item.headers:
+                axes.append("磁场 (T)")
+            if "Temperature (K)" in item.headers:
+                axes.append("温度 (K)")
+            self.axis_box.configure(values=axes)
         self.regions = [(0, len(item.rows), "All")]
         labels = [f"全部数据 · {len(item.rows)} 行"]
         for segment in sorted(
@@ -384,14 +393,30 @@ class CleaningDialog:
             values=["Moment"] if self.magnetic else ["Resistance Ch1", "Resistance Ch2"]
         )
         if self.thermal:
+            from .thermal import thermal_name
+
+            self.thermal_main = not thermal_name(item.path)["raw"]
             relevant = (
                 self.plan_type.channels
-                if "Power" in item.headers
+                if self.thermal_main
                 else ("dT", "dV", "dN", "Current")
             )
             self.channels = tuple(c for c in relevant if c in item.headers)
             self.channel_box.configure(values=self.channels)
         self.channel_box.current(0)
+        if not self.magnetic and not self.thermal:
+            present = tuple(c for c in CleaningPlan.channels if c in item.headers)
+            self.channels = present or CleaningPlan.channels
+            self.channel_box.configure(
+                values=[c.removesuffix(" (Ohms)") for c in self.channels]
+            )
+            self.channel_box.current(
+                self.channels.index(self.preferred_channel)
+                if self.preferred_channel in self.channels
+                else 0
+            )
+            if len(self.channels) < 2:
+                self.target.set("仅当前通道")
         if self.thermal:
             limits = self.thermal_ranges.get(item.temperature)
             self.range_start.set("" if limits is None else plain_number(limits[0]))
@@ -457,11 +482,11 @@ class CleaningDialog:
     def refresh_points(self):
         item = self.data[self.source]
         start, stop, _ = self.scope
-        column = (
-            item.headers.index("Temperature (K)")
-            if self.axis.get() == "温度 (K)"
-            else field_column(item)
-        )
+        column = None
+        if self.axis.get() == "温度 (K)":
+            column = item.headers.index("Temperature (K)")
+        elif self.axis.get() == "磁场 (T)":
+            column = field_column(item)
         allowed = None
         if self.scope[2] == "Field" or (
             self.magnetic and self.axis.get() == "磁场 (T)"
@@ -494,7 +519,7 @@ class CleaningDialog:
         for row in range(start, stop):
             if (
                 self.thermal
-                and "Power" in item.headers
+                and self.thermal_main
                 and item.temperature in self.thermal_ranges
             ):
                 low, high = self.thermal_ranges[item.temperature]
@@ -755,25 +780,31 @@ class CleaningDialog:
             }
         )
         item = self.data[self.source]
-        tcol, hcol = item.headers.index("Temperature (K)"), field_column(item)
+        tcol = item.headers.index("Temperature (K)") if "Temperature (K)" in item.headers else None
+        hcol = None if self.magnetic and "Magnetic Field (Oe)" not in item.headers else field_column(item)
         if self.sweep.get() != "全部":
             rows = rows & {p[0] for p in self.points}
+        table_channels = (
+            CleaningPlan.channels
+            if not self.magnetic and not self.thermal
+            else self.channels
+        )
         for row in sorted(rows):
             states = [
                 channel if self.thermal else "Moment" if self.magnetic else f"Ch{i + 1}"
-                for i, channel in enumerate(self.channels)
+                for i, channel in enumerate(table_channels)
                 if (self.source, row, channel) in self.editor.excluded
             ]
             reasons = [
                 self.editor.excluded[(self.source, row, channel)]
-                for channel in self.channels
+                for channel in table_channels
                 if (self.source, row, channel) in self.editor.excluded
             ]
             resistance = [
                 item.rows[row][item.headers.index(channel)]
                 if channel in item.headers
                 else ""
-                for channel in self.channels
+                for channel in table_channels
             ]
             if self.magnetic:
                 resistance.append("")
@@ -785,8 +816,8 @@ class CleaningDialog:
                 iid=str(row),
                 values=(
                     row + 1,
-                    plain_number(item.rows[row][tcol]),
-                    plain_number(item.rows[row][hcol]),
+                    plain_number(item.rows[row][tcol]) if tcol is not None else "",
+                    plain_number(item.rows[row][hcol]) if hcol is not None else "",
                     *(plain_number(v) for v in resistance),
                     ", ".join(states),
                     "; ".join(dict.fromkeys(reasons)),

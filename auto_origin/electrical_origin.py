@@ -1,5 +1,6 @@
 """Import raw electrical tables, then write independent RT/temperature books."""
 
+import math
 import re
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -42,15 +43,46 @@ class ElectricalJob:
     selection: SegmentSelection | None = None
     geometry: tuple | None = None
     assume_equal_resistivity: bool = False
+    rt: bool = False
 
 
-def output_columns(item, kind):
+def selected_kinds(*, rt: bool | None = None, hall: bool = False, mr: bool = False):
+    if rt is None or (not rt and not hall and not mr):
+        return frozenset(("RT", "Field"))
+    kinds = set()
+    if rt:
+        kinds.add("RT")
+    if hall or mr:
+        kinds.add("Field")
+    return frozenset(kinds)
+
+
+def output_columns(item, kind, *, hall=True, mr=True, preprocess_only=False):
     """Select output columns without changing source tables or row alignment."""
     if kind not in ("RT", "Field"):
         return list(range(len(item.headers)))
-    channels = ["Resistance Ch1 (Ohms)"]
-    if kind == "Field":
-        channels.append("Resistance Ch2 (Ohms)")
+    if preprocess_only:
+        candidates = (
+            ("Resistance Ch1 (Ohms)",)
+            if kind == "RT"
+            else ("Resistance Ch1 (Ohms)", "Resistance Ch2 (Ohms)")
+        )
+        channels = [name for name in candidates if name in item.headers]
+        if not channels and kind == "RT":
+            channels = [
+                name
+                for name in ("Resistance Ch1 (Ohms)", "Resistance Ch2 (Ohms)")
+                if name in item.headers
+            ]
+    elif kind == "RT":
+        channels = ["Resistance Ch1 (Ohms)"]
+    else:
+        channels = [
+            *(["Resistance Ch1 (Ohms)"] if mr else []),
+            *(["Resistance Ch2 (Ohms)"] if hall else []),
+        ]
+        if not channels:
+            channels = ["Resistance Ch1 (Ohms)", "Resistance Ch2 (Ohms)"]
     missing = [name for name in channels if name not in item.headers]
     if missing:
         raise ValueError(f"{item.path.name}：{kind} 输出缺少列 {', '.join(missing)}。")
@@ -58,58 +90,97 @@ def output_columns(item, kind):
     return [x, *(item.headers.index(name) for name in channels)]
 
 
-@release_origin_after_task
-def import_electrical(
-    data,
-    settings: ElectricalSettings | None = None,
-    progress=None,
+def validate_rt_plan(working_data, plan, *, require_segments=True):
+    rt_segments = [seg for seg in plan.segments if seg.kind == "RT"]
+    if not rt_segments:
+        if require_segments:
+            raise ValueError("未识别到可处理的 RT 变温段。")
+        return
+    channel = "Resistance Ch1 (Ohms)"
+    for seg in rt_segments:
+        item = working_data[seg.source]
+        if channel not in item.headers:
+            raise ValueError(f"{item.path.name}：RT 输出缺少列 {channel}。")
+        col_idx = item.headers.index(channel)
+        temp_idx = item.headers.index("Temperature (K)")
+        finite_count = 0
+        for offset, row in enumerate(item.rows[seg.start : seg.stop], seg.start + 1):
+            raw = str(row[col_idx]).strip()
+            if not raw:
+                continue
+            try:
+                value = float(raw)
+            except ValueError as exc:
+                raise ValueError(
+                    f"{item.path.name}：数据行 {offset} 的 RT 通道 {channel} 非数值。"
+                ) from exc
+            if math.isinf(value):
+                raise ValueError(
+                    f"{item.path.name}：数据行 {offset} 的 RT 通道 {channel} 包含无穷值。"
+                )
+            t_raw = str(row[temp_idx]).strip()
+            if math.isfinite(value) and t_raw and math.isfinite(float(t_raw)):
+                finite_count += 1
+        if finite_count < 2:
+            raise ValueError(f"{item.path.name}：RT 段缺少足够的有效电阻点。")
+
+
+def _extract_rt_dimensions(geometry, mr_job):
+    if geometry is not None:
+        try:
+            return tuple(float(v or 0) for v in geometry[1:])
+        except (TypeError, ValueError) as exc:
+            raise ValueError("RT 尺寸必须为有限正数（mm）。") from exc
+    if mr_job and mr_job.settings:
+        dimensions = {
+            (v.thickness_mm, v.width_mm, v.length_mm)
+            for v in mr_job.settings.values()
+        }
+        if len(dimensions) == 1:
+            return dimensions.pop()
+    return None
+
+
+def validate_shared_geometry(
+    geometry,
+    *,
+    rt_dimensions=None,
+    rt_active=False,
+    has_rt_segments=False,
     hall_job=None,
     mr_job=None,
-    ane_summary=False,
-    cleaning=None,
-    selection=None,
-    geometry=None,
     assume_equal_resistivity=False,
 ):
-    progress = progress or (lambda message: None)
-    progress("校验电学数据并识别 RT / 各温度扫场段")
-    if cleaning is None:
-        from .marked_dat import marked_plan
-
-        cleaning = marked_plan(data)
-    working_data = apply_cleaning(data, cleaning)
-    plan = preprocess(working_data, settings)
-    all_segments = plan.segments
-    plan = require_review(data, plan, selection)
-    for seg in plan.segments:
-        output_columns(data[seg.source], seg.kind)
-    for kind, job in (("Hall", hall_job), ("MR", mr_job)):
-        if job and job.electrical != plan.settings:
-            raise ValueError(f"切割容差已改变，请重新保存 {kind} 设置。")
-    rt_dimensions = None
-    if any(seg.kind == "RT" for seg in plan.segments):
-        if geometry is not None:
-            rt_dimensions = tuple(float(v) for v in geometry[1:])
-        elif mr_job and mr_job.settings:
-            dimensions = {
-                (v.thickness_mm, v.width_mm, v.length_mm)
-                for v in mr_job.settings.values()
-            }
-            if len(dimensions) == 1:
-                rt_dimensions = dimensions.pop()
+    if rt_active and has_rt_segments:
         from .rt_origin import resistivity_factor
 
         resistivity_factor(rt_dimensions)
-    if hall_job and not ane_summary:
-        from copy import copy
-
-        hall_job = copy(hall_job)
-        hall_job.settings = {
-            key: replace(setting, slope_mode="off", slope=None)
-            for key, setting in hall_job.settings.items()
-        }
-    hall_inputs = hall_job.validate(plan) if hall_job else []
-    mr_inputs = mr_job.validate(plan) if mr_job else []
+        if geometry is not None:
+            rt_mode = geometry[0]
+            rt_t, rt_w, rt_l = rt_dimensions
+            if mr_job:
+                for ms in mr_job.settings.values():
+                    if (
+                        ms.geometry_mode != rt_mode
+                        or (ms.thickness_mm, ms.width_mm, ms.length_mm)
+                        != (rt_t, rt_w, rt_l)
+                    ):
+                        raise ValueError(
+                            "RT / MR 的共用尺寸与构型不一致，请重新保存参数。"
+                        )
+            if hall_job:
+                for hs in hall_job.settings.values():
+                    if (
+                        hs.geometry_mode != rt_mode
+                        or (
+                            hs.geometry_mode == "out_of_plane"
+                            and hs.thickness_mm != rt_t
+                        )
+                        or (hs.geometry_mode == "in_plane" and hs.width_mm != rt_w)
+                    ):
+                        raise ValueError(
+                            "RT / Hall 的共用尺寸与构型不一致，请重新保存参数。"
+                        )
     if hall_job and mr_job:
         for key in hall_job.settings.keys() & mr_job.settings.keys():
             hs, ms = hall_job.settings[key], mr_job.settings[key]
@@ -127,6 +198,126 @@ def import_electrical(
                 raise ValueError(
                     "同时处理 Hall / MR 并计算 sigma 时，插值点数及起止场必须一致。"
                 )
+
+
+@release_origin_after_task
+def import_electrical(
+    data,
+    settings: ElectricalSettings | None = None,
+    progress=None,
+    hall_job=None,
+    mr_job=None,
+    ane_summary=False,
+    cleaning=None,
+    selection=None,
+    geometry=None,
+    assume_equal_resistivity=False,
+    rt: bool | None = None,
+):
+    progress = progress or (lambda message: None)
+    progress("校验电学数据并识别 RT / 各温度扫场段")
+    if ane_summary and hall_job is None:
+        raise ValueError("反常霍尔汇总 AHE 需要先启用并设置 Hall 处理。")
+    if cleaning is None:
+        from .marked_dat import marked_plan
+
+        cleaning = marked_plan(data)
+    working_data = apply_cleaning(data, cleaning)
+    raw_plan = preprocess(working_data, settings)
+    all_segments = raw_plan.segments
+    rt_dimensions = _extract_rt_dimensions(geometry, mr_job) if rt is not False else None
+    has_valid_rt_dims = (
+        rt_dimensions is not None
+        and len(rt_dimensions) == 3
+        and all(math.isfinite(v) and v > 0 for v in rt_dimensions)
+    )
+    if rt is not None:
+        rt_active = bool(rt)
+        hall_active = hall_job is not None
+        mr_active = mr_job is not None
+        preprocess_only = not (rt_active or hall_active or mr_active)
+        active_kinds = selected_kinds(
+            rt=rt_active, hall=hall_active, mr=mr_active
+        )
+        field_hall = hall_active
+        field_mr = mr_active
+    elif hall_job is None and mr_job is None:
+        active_kinds = frozenset(("RT", "Field"))
+        rt_active = geometry is not None
+        preprocess_only = False
+        field_hall = True
+        field_mr = True
+    elif hall_job is not None and mr_job is None:
+        if has_valid_rt_dims and all(
+            "Resistance Ch1 (Ohms)" in data[s.source].headers
+            for s in all_segments
+            if s.kind == "RT"
+        ):
+            active_kinds = frozenset(("RT", "Field"))
+            rt_active = True
+            preprocess_only = False
+            field_hall = True
+            field_mr = all(
+                "Resistance Ch1 (Ohms)" in data[s.source].headers
+                for s in all_segments
+                if s.kind == "Field"
+            )
+        else:
+            active_kinds = frozenset(("Field",))
+            rt_active = False
+            preprocess_only = False
+            field_hall = True
+            field_mr = False
+    elif mr_job is not None and hall_job is None:
+        active_kinds = frozenset(("RT", "Field"))
+        rt_active = True
+        preprocess_only = False
+        field_mr = True
+        field_hall = all(
+            "Resistance Ch2 (Ohms)" in data[s.source].headers
+            for s in all_segments
+            if s.kind == "Field"
+        )
+    else:
+        active_kinds = frozenset(("RT", "Field"))
+        rt_active = True
+        preprocess_only = False
+        field_hall = True
+        field_mr = True
+
+    plan = require_review(data, raw_plan, selection, kinds=active_kinds)
+    for seg in plan.segments:
+        output_columns(
+            data[seg.source],
+            seg.kind,
+            hall=field_hall,
+            mr=field_mr,
+            preprocess_only=preprocess_only,
+        )
+    for kind, job in (("Hall", hall_job), ("MR", mr_job)):
+        if job and job.electrical != plan.settings:
+            raise ValueError(f"切割容差已改变，请重新保存 {kind} 设置。")
+    if rt_active:
+        validate_rt_plan(working_data, plan, require_segments=rt is True)
+    if hall_job and not ane_summary:
+        from copy import copy
+
+        hall_job = copy(hall_job)
+        hall_job.settings = {
+            key: replace(setting, slope_mode="off", slope=None)
+            for key, setting in hall_job.settings.items()
+        }
+    hall_inputs = hall_job.validate(plan) if hall_job else []
+    mr_inputs = mr_job.validate(plan) if mr_job else []
+    validate_shared_geometry(
+        geometry,
+        rt_dimensions=rt_dimensions,
+        rt_active=rt_active,
+        has_rt_segments=any(seg.kind == "RT" for seg in plan.segments),
+        hall_job=hall_job,
+        mr_job=mr_job,
+        assume_equal_resistivity=assume_equal_resistivity,
+    )
     if ane_summary:
         if hall_job is None:
             raise ValueError("反常霍尔汇总 AHE 需要先启用并设置 Hall 处理。")
@@ -165,7 +356,17 @@ def import_electrical(
         return book
 
     def write(sheet, item, kind):
-        columns = output_columns(item, kind)
+        columns = (
+            output_columns(item, "Raw")
+            if kind == "Raw"
+            else output_columns(
+                item,
+                kind,
+                hall=field_hall,
+                mr=field_mr,
+                preprocess_only=preprocess_only,
+            )
+        )
         sheet.cols = len(columns)
         x = (
             item.headers.index("Temperature (K)")
@@ -219,7 +420,7 @@ def import_electrical(
                 seg.temperature,
             )
             write(sheet, part, seg.kind)
-            if seg.kind == "RT":
+            if seg.kind == "RT" and rt_active:
                 rt_curves.append((sheet, f"{item.path.name} / {sheet.name}"))
             records.append(
                 [
@@ -431,6 +632,8 @@ def import_electrical(
                     s.temperature if s.temperature is not None else float("nan"),
                     "Unassigned"
                     if s.kind == "Unassigned"
+                    else "Unselected"
+                    if s.kind not in active_kinds
                     else "Keep"
                     if selection.decisions[segment_key(s)]
                     else "Exclude",

@@ -48,17 +48,26 @@ def run_import(events, data, sample, magnetic, settings):
                 cleaning=settings.cleaning,
                 selection=settings.selection,
                 geometry=settings.geometry,
+                rt=settings.rt,
             )
         elif isinstance(settings, HallJob):
             results = import_electrical(
-                data, settings.electrical, progress=progress, hall_job=settings
+                data,
+                settings.electrical,
+                progress=progress,
+                hall_job=settings,
+                rt=False,
             )
         elif isinstance(settings, MRJob):
             results = import_electrical(
-                data, settings.electrical, progress=progress, mr_job=settings
+                data,
+                settings.electrical,
+                progress=progress,
+                mr_job=settings,
+                rt=False,
             )
         elif isinstance(settings, ElectricalSettings):
-            results = import_electrical(data, settings, progress=progress)
+            results = import_electrical(data, settings, progress=progress, rt=False)
         elif isinstance(settings, MagneticJob):
             results = import_batch(
                 data,

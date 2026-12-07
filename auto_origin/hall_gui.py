@@ -213,8 +213,14 @@ class HallDialog:
         self.entry(global_frame, "点数", self.points, 0, 0)
         self.entry(global_frame, "起点 (Oe)", self.start, 0, 2)
         self.entry(global_frame, "终点 (Oe)", self.end, 0, 4)
+        from .geometry_gui import geometry_ready
+
         self.geometry_mode = initial.geometry_mode
-        self.geometry_confirmed = geometry is not None or previous is not None
+        self.geometry_confirmed = (
+            geometry_ready(geometry, mr=self.is_mr, hall=not self.is_mr)
+            if geometry is not None
+            else previous is not None
+        )
         self.geometry_summary = tk.StringVar()
         ttk.Label(
             global_frame, textvariable=self.geometry_summary, wraplength=760

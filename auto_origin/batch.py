@@ -8,12 +8,14 @@ from .magnetism import validate_temperatures
 from .mt import discover_mt, sort_mt
 
 
-def measurement_kind(path: Path) -> str:
+def measurement_kind(path: Path, *, strict=True) -> str | None:
     if re.match(r"^(ZFC|FC)[_\s-]", path.stem, re.IGNORECASE):
         return "MT"
     if re.match(r"^m[\s_-]*h", path.stem, re.IGNORECASE):
         return "MH"
-    raise ValueError(f"{path.name}：无法识别类型，请使用 M-H-xK 或 ZFC/FC-xOe 文件名。")
+    if strict:
+        raise ValueError(f"{path.name}：无法识别类型，请使用 M-H-xK 或 ZFC/FC-xOe 文件名。")
+    return None
 
 
 def discover_all(folder: Path) -> list[Path]:
@@ -30,6 +32,11 @@ def group_measurements(data: list[Measurement]) -> dict[str, list[Measurement]]:
     return {kind: items for kind, items in groups.items() if items}
 
 
-def load_all(paths: list[Path]) -> list[Measurement]:
-    data = [read_dat(path) for path in dict.fromkeys(Path(p).resolve() for p in paths)]
+def load_all(paths: list[Path], kinds=None) -> list[Measurement]:
+    data = []
+    for path in dict.fromkeys(Path(p).resolve() for p in paths):
+        kind = measurement_kind(path, strict=kinds is None)
+        if kinds is None or kind in kinds:
+            coordinate = "Magnetic Field (Oe)" if kind == "MH" else "Temperature (K)"
+            data.append(read_dat(path, required={coordinate, "Moment (emu)"}))
     return [item for group in group_measurements(data).values() for item in group]

@@ -71,3 +71,86 @@ def test_origin_formula_uses_same_in_plane_factor(monkeypatch):
     factor = float(formulas[19].split("*")[-1]) * 1000000
     assert factor == pytest.approx(100000)
     assert formulas[20] == "col(T)-(0)*col(R)"
+
+
+def _run_rt_geometry_dialog_check():
+    import tkinter as tk
+    from pathlib import Path
+    from unittest.mock import patch
+
+    from auto_origin.core import Measurement
+    from auto_origin.electrical import preprocess
+    from auto_origin.geometry_gui import GeometryDialog
+    from auto_origin.hall_gui import MRDialog
+
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        rt_dialog = GeometryDialog(
+            root, "out_of_plane", "0.1", "", "", is_rt=True
+        )
+        rt_dialog.window.withdraw()
+        assert "RT 纵向电阻率" in rt_dialog.formula.get()
+        rt_dialog.confirmed.set(True)
+        with patch("auto_origin.geometry_gui.messagebox.showerror") as err:
+            rt_dialog.apply()
+            err.assert_called_once()
+            assert rt_dialog.result is None
+        rt_dialog.values[1].set("1.2")
+        rt_dialog.values[2].set("2.4")
+        rt_dialog.apply()
+        assert rt_dialog.result == ("out_of_plane", "0.1", "1.2", "2.4")
+
+        # Partial Hall-only geometry passed to MRDialog must not mark geometry confirmed.
+        item = Measurement(
+            Path("mr.dat"),
+            ["Temperature (K)", "Field (Oe)", "Resistance Ch1 (Ohms)"],
+            [["2", str(b), "10"] for b in [90000, 45000, 0, -45000, -90000]],
+            "utf-8",
+            None,
+        )
+        mr_dialog = MRDialog(
+            root, preprocess([item]), geometry=("out_of_plane", "0.1", "", "")
+        )
+        mr_dialog.window.withdraw()
+        assert not mr_dialog.geometry_confirmed
+        mr_dialog.close()
+    finally:
+        root.destroy()
+
+
+def test_geometry_ready_and_rt_dialog_requirements():
+    import subprocess
+    import sys
+
+    from auto_origin.geometry_gui import geometry_ready
+
+    assert geometry_ready(None, rt=False, mr=False, hall=False)
+    assert not geometry_ready(None, hall=True)
+    assert not geometry_ready(None, rt=True)
+    assert not geometry_ready(None, mr=True)
+
+    hall_oop = ("out_of_plane", "0.1", "", "")
+    assert geometry_ready(hall_oop, hall=True)
+    assert not geometry_ready(hall_oop, mr=True)
+    assert not geometry_ready(hall_oop, rt=True)
+    assert not geometry_ready(hall_oop, hall=True, rt=True)
+
+    hall_ip = ("in_plane", "", "1.2", "")
+    assert geometry_ready(hall_ip, hall=True)
+    assert not geometry_ready(("out_of_plane", "", "1.2", ""), hall=True)
+    assert not geometry_ready(hall_ip, rt=True)
+
+    full_dims = ("out_of_plane", "0.1", "1.2", "2.4")
+    assert geometry_ready(full_dims, rt=True)
+    assert geometry_ready(full_dims, mr=True)
+    assert geometry_ready(full_dims, rt=True, mr=True, hall=True)
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from tests.test_geometry import _run_rt_geometry_dialog_check; _run_rt_geometry_dialog_check()",
+        ],
+        check=True,
+    )
