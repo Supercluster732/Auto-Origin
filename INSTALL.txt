@@ -1,0 +1,22 @@
+Auto Origin - Windows 安装说明
+
+支持 Windows 10 / 11，64 位（x64）。
+本安装包已包含 Python、Tk 和程序所需的 Python 依赖，无需安装 Python、uv，也无需联网下载依赖。
+
+1. 双击 Auto-Origin-1.0.4-Windows-x64-Setup.exe，按向导安装。
+2. 默认安装到当前用户的本地应用程序目录，不需要管理员权限。
+3. 从开始菜单打开 Auto Origin，安装时也可选择创建桌面快捷方式。
+4. 在 Windows 设置中的“已安装的应用”中可以卸载 Auto Origin。
+
+Origin 依赖
+向 Origin 导入数据、计算和绘图，需要在目标电脑另行安装并激活 Origin。
+本程序不包含 Origin 安装程序或许可证。已在开发机使用 Origin 2025b 验证过功能；其他版本需实机验证。
+首次使用前请手动启动 Origin 一次，完成授权及首次运行设置，然后再打开 Auto Origin。
+不安装 Origin 时，可以打开界面，但不能完成依赖 Origin 的处理或预览。
+
+使用
+在侧栏选择磁学或电学分析，选择 .dat 文件或数据文件夹，填写参数后导入。
+处理日志保存在 %LOCALAPPDATA%\AutoOrigin；卸载不会删除这些日志或原始数据。
+便携版 ZIP 需完整解压后运行 AutoOrigin.exe，不能仅复制单个 exe。
+
+此版本未进行代码签名。请从可信来源取得本安装包；遵循所在单位的软件安装规定。
