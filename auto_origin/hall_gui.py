@@ -26,12 +26,24 @@ class HallDialog:
         self.kind = kind
         self.is_mr = kind == "MR"
         self.plan = plan
-        self.items = prepare_mr(plan) if self.is_mr else prepare_hall(plan)
+        self.items = (
+            prepare_mr(plan, allow_invalid_single=True)
+            if self.is_mr
+            else prepare_hall(plan, allow_invalid_single=True)
+        )
         if not self.items:
             raise ValueError("未识别到可处理的恒温扫场段。")
+        include_single_initial = previous.include_single if previous else True
         self.result = None
         self.process = None
-        self.current = 0
+        self.current = next(
+            (
+                idx
+                for idx, item in enumerate(self.items)
+                if item.error is None and (include_single_initial or not item.single)
+            ),
+            0,
+        )
         self.preview_data = None
         self.preview_cache = {}
         self._switching = False
@@ -79,7 +91,7 @@ class HallDialog:
             if self.is_mr:
                 changes["length_mm"] = float(length or 0)
             initial = replace(initial, **changes)
-        first_key = self.items[0].key
+        first_key = self.items[self.current].key
         self.loess_enabled = tk.BooleanVar(value=self.loess_map.get(first_key, True))
         self.span = tk.StringVar(value=self.spans[first_key])
         self.slope = tk.StringVar(value=self.slopes[first_key])
@@ -106,9 +118,7 @@ class HallDialog:
         self.length = tk.StringVar(
             value=str(initial.length_mm) if self.is_mr and initial.length_mm else ""
         )
-        self.include_single = tk.BooleanVar(
-            value=previous.include_single if previous else True
-        )
+        self.include_single = tk.BooleanVar(value=include_single_initial)
         frame = scrollable_body(self.window)
         left = ttk.Frame(frame, width=220)
         left.pack(side="left", fill="y", padx=(0, 12))
@@ -122,7 +132,8 @@ class HallDialog:
                 "end",
                 f"{item.temperature:g} K · {'单向' if item.single else '双向'} · {item.key}",
             )
-        self.listbox.selection_set(0)
+        self.listbox.selection_set(self.current)
+        self.listbox.see(self.current)
         self.listbox.bind("<<ListboxSelect>>", self.select)
         ttk.Checkbutton(
             left,
@@ -303,6 +314,7 @@ class HallDialog:
         ttk.Label(right, textvariable=self.status, wraplength=850).pack(
             fill="x", pady=8
         )
+        self.include_single.trace_add("write", self.on_include_single_toggle)
         self.loess_enabled.trace_add("write", self.on_loess_toggle)
         self.slope_mode.trace_add("write", self.on_slope_mode_change)
         for variable in (
@@ -382,6 +394,30 @@ class HallDialog:
         self.update_parameter_visibility()
         self.invalidate()
 
+    def on_include_single_toggle(self, *_):
+        if self._switching:
+            return
+        if (
+            not self.include_single.get()
+            and self.items[self.current].single
+            and not self.process
+        ):
+            target = next(
+                (
+                    idx
+                    for idx, item in enumerate(self.items)
+                    if not item.single and item.error is None
+                ),
+                None,
+            )
+            if target is not None:
+                self.listbox.selection_clear(0, "end")
+                self.listbox.selection_set(target)
+                self.listbox.see(target)
+                self.select()
+                return
+        self.update_field_info()
+
     def on_slope_mode_change(self, *_):
         if self._switching:
             return
@@ -393,6 +429,14 @@ class HallDialog:
 
     def update_field_info(self):
         item = self.items[self.current]
+        if item.error is not None:
+            hint = (
+                "已关闭单向处理，导出时跳过此段（仅保留原始切割）"
+                if not self.include_single.get()
+                else "取消勾选左侧单向开关可跳过此段"
+            )
+            self.info.set(f"{item.source} · {item.note} · {item.error}（{hint}）")
+            return
         ranges = tuple(dict.fromkeys(item.field_support))
         text = (
             item.source
@@ -538,6 +582,10 @@ class HallDialog:
         try:
             self.remember()
             item = self.items[self.current]
+            if item.single and not self.include_single.get():
+                raise ValueError(
+                    "已取消单向处理，单向扫场段仅保留原始切割数据；请选择双向温度段预览，或勾选单向开关。"
+                )
             settings = self.settings(item)
             settings.validate(preview=True)
             item.validate_grid(settings)
@@ -638,6 +686,8 @@ class HallDialog:
         self.draw()
 
     def draw(self):
+        from .preview_navigation import curve_limits, draw_curve, finite_runs
+
         if not hasattr(self, "canvas"):
             return
         c = self.canvas
@@ -733,13 +783,9 @@ class HallDialog:
         ]
         curves = []
         for xi, yi, label, color in specs:
-            pairs = [
-                (x, y)
-                for x, y in zip(columns[xi], columns[yi])
-                if math.isfinite(x) and math.isfinite(y)
-            ]
-            if pairs:
-                curves.append((pairs, label, color))
+            runs = finite_runs(zip(columns[xi], columns[yi]))
+            if runs:
+                curves.append((runs, label, color))
         if not curves:
             empty_msg = (
                 "请填写厚度、宽度和触点间距后更新预览。"
@@ -752,16 +798,11 @@ class HallDialog:
             )
             c.create_text(width / 2, height / 2, text=empty_msg)
             return
-        xmin = min(x for p, _, _ in curves for x, _ in p)
-        xmax = max(x for p, _, _ in curves for x, _ in p)
-        ymin = min(y for p, _, _ in curves for _, y in p)
-        ymax = max(y for p, _, _ in curves for _, y in p)
-        dy = max((ymax - ymin) * 0.08, abs(ymax) * 1e-5, 1e-12)
-        ymin -= dy
-        ymax += dy
         if self.plot_limits is None:
+            xmin, xmax, ymin, ymax = curve_limits(curves)
+            dy = max((ymax - ymin) * 0.08, abs(ymax) * 1e-5, 1e-12)
             dx = max((xmax - xmin) * 0.02, 1e-9)
-            self.plot_limits = (xmin - dx, xmax + dx, ymin, ymax)
+            self.plot_limits = (xmin - dx, xmax + dx, ymin - dy, ymax + dy)
         xmin, xmax, ymin, ymax = self.plot_limits
         left, right, top, bottom = 100, width - 25, 45, height - 50
         if right <= left or bottom <= top:
@@ -783,12 +824,8 @@ class HallDialog:
         c.create_rectangle(left, top, right, bottom, outline="#8290a2")
         c.create_text((left + right) / 2, height - 12, text=xlabel)
         c.create_text(left, 15, text=ylabel, anchor="w")
-        for j, (pairs, label, color) in enumerate(curves):
-            points = pairs
-            from .preview_navigation import clipped_segments
-
-            for a, b in clipped_segments(points, self.plot_limits):
-                c.create_line(*xy(*a), *xy(*b), fill=color, width=1.5)
+        for j, (runs, label, color) in enumerate(curves):
+            draw_curve(c, runs, self.plot_limits, xy, color)
             c.create_text(
                 right - 4, top + 14 + j * 18, text=label, anchor="e", fill=color
             )

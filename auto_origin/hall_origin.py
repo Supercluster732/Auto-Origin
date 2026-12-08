@@ -21,12 +21,10 @@ class HallJob:
     include_single: bool = True
 
     def validate(self, plan):
-        inputs = prepare_hall(plan)
-        if not inputs:
+        inputs = prepare_hall(plan, include_single=self.include_single)
+        if not inputs and not any(seg.kind == "Field" for seg in plan.segments):
             raise ValueError("未识别到可处理的恒温扫场段。")
         for item in inputs:
-            if item.single and not self.include_single:
-                continue
             if item.key not in self.settings:
                 raise ValueError("数据或切割条件已改变，请重新打开 Hall 设置。")
             self.settings[item.key].validate()

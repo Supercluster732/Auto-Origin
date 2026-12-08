@@ -44,8 +44,16 @@ class MRSettings:
             raise ValueError("样品尺寸换算超出有效范围，请检查厚度、宽度和触点间距。")
 
 
-def prepare_mr(plan):
-    return prepare_sweeps(plan, "MR", "Resistance Ch1 (Ohms)")
+def prepare_mr(
+    plan, *, include_single: bool = True, allow_invalid_single: bool = False
+):
+    return prepare_sweeps(
+        plan,
+        "MR",
+        "Resistance Ch1 (Ohms)",
+        include_single=include_single,
+        allow_invalid_single=allow_invalid_single,
+    )
 
 
 def zero_reference(grid, values):

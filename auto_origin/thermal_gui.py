@@ -1,6 +1,5 @@
 """Thermal geometry, per-temperature smoothing/interpolation and curve previews."""
 
-import math
 import tkinter as tk
 from dataclasses import replace
 from tkinter import messagebox, ttk
@@ -437,7 +436,7 @@ class ThermalPreviewDialog:
 
     def draw(self):
         from .cleaning_gui import plain_number
-        from .preview_navigation import clipped_segments
+        from .preview_navigation import curve_limits, draw_curve, finite_runs
 
         c = self.canvas
         c.delete("all")
@@ -477,21 +476,16 @@ class ThermalPreviewDialog:
                 (12, 13, "插值输入（下扫）", "#dc563c"),
             ]
         for xi, yi, label, color in specs:
-            pairs = [
-                (x / 10000, y)
-                for x, y in zip(cols[xi], cols[yi])
-                if math.isfinite(x) and math.isfinite(y)
-            ]
-            if pairs:
-                curves.append((pairs, label, color))
+            runs = finite_runs((x / 10000, y) for x, y in zip(cols[xi], cols[yi]))
+            if runs:
+                curves.append((runs, label, color))
         if not curves:
             return
         if self.plot_limits is None:
-            xs = [x for p, _, _ in curves for x, _ in p]
-            ys = [y for p, _, _ in curves for _, y in p]
-            dx = max((max(xs) - min(xs)) * 0.02, 1e-6)
-            dy = max((max(ys) - min(ys)) * 0.08, abs(max(ys)) * 1e-5, 1e-9)
-            self.plot_limits = (min(xs) - dx, max(xs) + dx, min(ys) - dy, max(ys) + dy)
+            xmin, xmax, ymin, ymax = curve_limits(curves)
+            dx = max((xmax - xmin) * 0.02, 1e-6)
+            dy = max((ymax - ymin) * 0.08, abs(ymax) * 1e-5, 1e-9)
+            self.plot_limits = (xmin - dx, xmax + dx, ymin - dy, ymax + dy)
         xmin, xmax, ymin, ymax = self.plot_limits
         left, top, right, bottom = self.navigation.bounds()
         if right <= left or bottom <= top:
@@ -512,9 +506,8 @@ class ThermalPreviewDialog:
         c.create_rectangle(left, top, right, bottom, outline="#8290a2")
         c.create_text((left + right) / 2, height - 12, text="B (T)")
         c.create_text(left, 15, text=f"{kind} · {view}", anchor="w")
-        for j, (pairs, label, color) in enumerate(curves):
-            for a, b in clipped_segments(pairs, self.plot_limits):
-                c.create_line(*xy(*a), *xy(*b), fill=color, width=1.5)
+        for j, (runs, label, color) in enumerate(curves):
+            draw_curve(c, runs, self.plot_limits, xy, color)
             c.create_text(
                 right - 5, top + 15 + j * 18, text=label, anchor="e", fill=color
             )

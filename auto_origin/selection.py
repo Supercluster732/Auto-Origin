@@ -35,6 +35,33 @@ def kept_segments(plan, segment, discarded):
     return pieces
 
 
+def selection_audit(plan, selection, active_kinds):
+    """Partition original data rows exactly as exported, including shared turns."""
+    for segment in plan.segments:
+        key = segment_key(segment)
+        if segment.kind == "Unassigned":
+            decision = "Unassigned"
+        elif segment.kind not in active_kinds:
+            decision = "Unselected"
+        elif not selection.decisions[key]:
+            decision = "Exclude"
+        else:
+            decision = "Keep"
+        discarded = selection.discarded.get(key, ()) if decision == "Keep" else ()
+        if not discarded:
+            yield segment, segment.start, segment.stop, decision, ""
+            continue
+        branches = ", ".join(str(i + 1) for i in sorted(discarded))
+        cursor = segment.start
+        for kept in kept_segments(plan, segment, discarded):
+            if cursor < kept.start:
+                yield segment, cursor, kept.start, "Exclude", branches
+            yield segment, kept.start, kept.stop, "Keep", branches
+            cursor = kept.stop
+        if cursor < segment.stop:
+            yield segment, cursor, segment.stop, "Exclude", branches
+
+
 SEGMENT_KINDS = frozenset(("RT", "Field"))
 
 

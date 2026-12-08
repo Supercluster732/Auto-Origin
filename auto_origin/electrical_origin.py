@@ -12,7 +12,7 @@ from .electrical import ElectricalSettings, field_column, preprocess
 from .hall_origin import HallJob
 from .mr_origin import MRJob
 from .rt_origin import plot_rt
-from .selection import SegmentSelection, require_review, segment_key
+from .selection import SegmentSelection, require_review, selection_audit
 from .session import attach_origin, release_origin_after_task
 
 
@@ -88,6 +88,30 @@ def output_columns(item, kind, *, hall=True, mr=True, preprocess_only=False):
         raise ValueError(f"{item.path.name}：{kind} 输出缺少列 {', '.join(missing)}。")
     x = item.headers.index("Temperature (K)") if kind == "RT" else field_column(item)
     return [x, *(item.headers.index(name) for name in channels)]
+
+
+def segment_output_columns(
+    item,
+    seg,
+    *,
+    hall=True,
+    mr=True,
+    preprocess_only=False,
+    hall_include_single=True,
+    mr_include_single=True,
+):
+    from .cleaning import CHANNELS
+    from .hall import is_single_segment
+
+    skip_hall = hall and not hall_include_single
+    skip_mr = mr and not mr_include_single
+    if not preprocess_only and (skip_hall or skip_mr) and is_single_segment(item, seg):
+        # Keep available raw channels for skipped branches. A missing channel
+        # still fails below when the other analysis needs it on this segment.
+        hall = hall and (not skip_hall or CHANNELS[1] in item.headers)
+        mr = mr and (not skip_mr or CHANNELS[0] in item.headers)
+        preprocess_only = not (hall or mr)
+    return output_columns(item, seg.kind, hall=hall, mr=mr, preprocess_only=preprocess_only)
 
 
 def validate_rt_plan(working_data, plan, *, require_segments=True):
@@ -286,14 +310,28 @@ def import_electrical(
         field_mr = True
 
     plan = require_review(data, raw_plan, selection, kinds=active_kinds)
-    for seg in plan.segments:
-        output_columns(
+    hall_include_single = (
+        getattr(hall_job, "include_single", True)
+        if hall_job is not None
+        else mr_job is None
+    )
+    mr_include_single = (
+        getattr(mr_job, "include_single", True)
+        if mr_job is not None
+        else hall_job is None
+    )
+    split_columns = [
+        segment_output_columns(
             data[seg.source],
-            seg.kind,
+            seg,
             hall=field_hall,
             mr=field_mr,
             preprocess_only=preprocess_only,
+            hall_include_single=hall_include_single,
+            mr_include_single=mr_include_single,
         )
+        for seg in plan.segments
+    ]
     for kind, job in (("Hall", hall_job), ("MR", mr_job)):
         if job and job.electrical != plan.settings:
             raise ValueError(f"切割容差已改变，请重新保存 {kind} 设置。")
@@ -355,18 +393,7 @@ def import_electrical(
         book.set_int("title", 1)
         return book
 
-    def write(sheet, item, kind):
-        columns = (
-            output_columns(item, "Raw")
-            if kind == "Raw"
-            else output_columns(
-                item,
-                kind,
-                hall=field_hall,
-                mr=field_mr,
-                preprocess_only=preprocess_only,
-            )
-        )
+    def write(sheet, item, kind, columns):
         sheet.cols = len(columns)
         x = (
             item.headers.index("Temperature (K)")
@@ -397,7 +424,7 @@ def import_electrical(
             progress(f"导入原始电学数据 {i}/{len(data)}：{item.path.name}")
             book = new_book(f"Raw_{i}_{item.path.stem}")
             book[0].name = "Data"
-            write(book[0], item, "Raw")
+            write(book[0], item, "Raw", output_columns(item, "Raw"))
             raw_books.append(book.name)
         records = []
         rt_curves = []
@@ -419,7 +446,7 @@ def import_electrical(
                 item.encoding,
                 seg.temperature,
             )
-            write(sheet, part, seg.kind)
+            write(sheet, part, seg.kind, split_columns[i - 1])
             if seg.kind == "RT" and rt_active:
                 rt_curves.append((sheet, f"{item.path.name} / {sheet.name}"))
             records.append(
@@ -626,19 +653,18 @@ def import_electrical(
                 [
                     str(data[s.source].path),
                     raw_books[s.source],
-                    s.start + 1,
-                    s.stop,
+                    start + 1,
+                    stop,
                     s.kind,
                     s.temperature if s.temperature is not None else float("nan"),
-                    "Unassigned"
-                    if s.kind == "Unassigned"
-                    else "Unselected"
-                    if s.kind not in active_kinds
-                    else "Keep"
-                    if selection.decisions[segment_key(s)]
-                    else "Exclude",
+                    decision,
+                    s.start + 1,
+                    s.stop,
+                    dropped,
                 ]
-                for s in all_segments
+                for s, start, stop, decision, dropped in selection_audit(
+                    raw_plan, selection, active_kinds
+                )
             ]
             for col, label in enumerate(
                 (
@@ -649,6 +675,9 @@ def import_electrical(
                     "Kind",
                     "Temperature (K)",
                     "Decision",
+                    "Original segment start row",
+                    "Original segment end row",
+                    "Excluded branches of segment (1-based)",
                 )
             ):
                 audit.from_list(

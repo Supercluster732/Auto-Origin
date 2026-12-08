@@ -1,5 +1,45 @@
 """Canvas preview navigation and line clipping, independent of calculation settings."""
 
+import math
+
+
+def finite_runs(points):
+    """Keep consecutive samples together, with missing x or y breaking the line."""
+    runs = []
+    current = []
+    for x, y in points:
+        if math.isfinite(x) and math.isfinite(y):
+            if not current:
+                runs.append(current)
+            current.append((x, y))
+        else:
+            current = []
+    return runs
+
+
+def curve_limits(curves):
+    xmin = ymin = math.inf
+    xmax = ymax = -math.inf
+    for runs, _, _ in curves:
+        for run in runs:
+            xs, ys = zip(*run)
+            xmin, xmax = min(xmin, min(xs)), max(xmax, max(xs))
+            ymin, ymax = min(ymin, min(ys)), max(ymax, max(ys))
+    return xmin, xmax, ymin, ymax
+
+
+def draw_curve(canvas, runs, limits, xy, color):
+    xmin, xmax, ymin, ymax = limits
+    for run in runs:
+        if len(run) == 1:
+            x, y = run[0]
+            if xmin <= x <= xmax and ymin <= y <= ymax:
+                px, py = xy(x, y)
+                canvas.create_oval(px - 2, py - 2, px + 2, py + 2, fill=color, outline="")
+        else:
+            for a, b in clipped_segments(run, limits):
+                canvas.create_line(*xy(*a), *xy(*b), fill=color, width=1.5)
+
 
 def clipped_segments(points, limits):
     xmin, xmax, ymin, ymax = limits

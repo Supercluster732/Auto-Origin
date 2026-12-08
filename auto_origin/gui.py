@@ -566,7 +566,9 @@ class App:
                 try:
                     target_items = [
                         i
-                        for i in prepare(target_plan)
+                        for i in prepare(
+                            target_plan, include_single=job.include_single
+                        )
                         if job.include_single or not i.single
                     ]
                 except ValueError:
@@ -576,7 +578,9 @@ class App:
                 try:
                     other_items = [
                         i
-                        for i in prepare(other_plan)
+                        for i in prepare(
+                            other_plan, include_single=job.include_single
+                        )
                         if job.include_single or not i.single
                     ]
                 except ValueError:
@@ -617,8 +621,10 @@ class App:
             return False
 
     def _hall_job_matches_ahe(self, job):
-        if job is None or not job.settings:
+        if job is None:
             return False
+        if not job.settings:
+            return not job.include_single and not self.ane_enabled.get()
         modes = {
             getattr(setting, "slope_mode", "manual")
             for setting in job.settings.values()
@@ -1333,7 +1339,7 @@ class App:
             elif self.is_electrical():
                 from .electrical_origin import (
                     _extract_rt_dimensions,
-                    output_columns,
+                    segment_output_columns,
                     validate_rt_plan,
                     validate_shared_geometry,
                 )
@@ -1349,13 +1355,25 @@ class App:
                 plan = require_review(
                     self.data, raw_plan, self.selection, kinds=kinds
                 )
+                hall_include_single = (
+                    self.hall_job.include_single
+                    if self.hall_job is not None
+                    else True
+                )
+                mr_include_single = (
+                    self.mr_job.include_single
+                    if self.mr_job is not None
+                    else True
+                )
                 for seg in plan.segments:
-                    output_columns(
+                    segment_output_columns(
                         self.data[seg.source],
-                        seg.kind,
+                        seg,
                         hall=hall_on,
                         mr=mr_on,
                         preprocess_only=preprocess_only,
+                        hall_include_single=hall_include_single,
+                        mr_include_single=mr_include_single,
                     )
                 sample = magnetic = None
                 self.status.set(

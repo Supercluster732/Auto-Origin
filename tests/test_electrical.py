@@ -408,6 +408,38 @@ def test_origin_books_sheets_and_lossless_partition(
     assert audit.columns[6] == ["Keep", "Exclude", "Keep"]
 
 
+@pytest.mark.parametrize(
+    "drop, expected",
+    [
+        (0, [(1, 4, "Exclude"), (5, 21, "Keep")]),
+        (1, [(1, 5, "Keep"), (6, 12, "Exclude"), (13, 21, "Keep")]),
+        (2, [(1, 13, "Keep"), (14, 21, "Exclude")]),
+    ],
+)
+def test_branch_audit_matches_exported_row_ranges(monkeypatch, drop, expected):
+    from auto_origin.cleaning import data_signatures
+    from auto_origin.selection import SegmentSelection, segment_key
+
+    _, books, _ = _fake_origin(monkeypatch)
+    fields = [*range(0, 101, 25), *range(75, -101, -25), *range(-75, 101, 25)]
+    data = [measurement([2] * len(fields), fields)]
+    plan = preprocess(data)
+    (segment,) = plan.segments
+    key = segment_key(segment)
+    selection = SegmentSelection(data_signatures(data), plan.settings, {key: True}, {key: (drop,)})
+    import_electrical(data, rt=False, selection=selection)
+    manifest = next(b for b in books if b.lname == "Preprocess_Index")
+    audit = manifest["Segment_Selection"].columns
+    assert list(zip(audit[2], audit[3], audit[6])) == expected
+    assert audit[7] == [1] * len(expected) and audit[8] == [21] * len(expected)
+    assert audit[9] == [str(drop + 1)] * len(expected)
+    kept = [(a, b) for a, b, action in expected if action == "Keep"]
+    assert list(zip(manifest[0].columns[2], manifest[0].columns[3])) == kept
+    book = next(b for b in books if b.lname == "2K")
+    for i, (start, stop) in enumerate(kept):
+        assert book[i].columns[0] == fields[start - 1 : stop]
+
+
 def _fake_origin(monkeypatch):
     books = []
     monkeypatch.setattr(

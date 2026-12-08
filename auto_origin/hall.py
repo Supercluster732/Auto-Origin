@@ -89,6 +89,7 @@ class HallInput:
     down: tuple[list[float], list[float]]
     up: tuple[list[float], list[float]]
     note: str
+    error: str | None = None
 
     @property
     def single(self):
@@ -97,6 +98,8 @@ class HallInput:
     @cached_property
     def field_support(self):
         """Coverage for up(B) with down(-B), then for the reciprocal branch."""
+        if self.error:
+            raise ValueError(self.error)
         ranges = [
             FieldRange.from_channel(xs, ys) for xs, ys in (self.up, self.down) if xs
         ]
@@ -104,6 +107,8 @@ class HallInput:
         return (first,) if self.single else (first, first.reflected())
 
     def validate_grid(self, settings):
+        if self.error:
+            raise ValueError(self.error)
         for branch, support in enumerate(self.field_support, 1):
             support.validate_grid(
                 settings.start_oe / 10000,
@@ -119,6 +124,8 @@ class HallInput:
         project's single-scan antisymmetrization without claiming a second
         measurement was acquired.
         """
+        if self.error:
+            raise ValueError(self.error)
         if self.down[0] and self.up[0]:
             return self.down, self.up
         branch = self.down if self.down[0] else self.up
@@ -126,30 +133,93 @@ class HallInput:
         return (branch, reversed_branch) if self.down[0] else (reversed_branch, branch)
 
 
-def prepare_hall(plan) -> list[HallInput]:
-    return prepare_sweeps(plan, "Hall", "Resistance Ch2 (Ohms)")
+def segment_fields(item, seg) -> list[float]:
+    col = field_column(item)
+    fields = []
+    for row in item.rows[seg.start : seg.stop]:
+        raw = str(row[col]).strip()
+        try:
+            fields.append(float(raw) if raw else math.nan)
+        except ValueError:
+            return []
+    return fields
 
 
-def prepare_sweeps(plan, kind, channel) -> list[HallInput]:
+def is_single_sweep(fields) -> bool:
+    """Identify a unidirectional field sweep strictly from magnetic field runs."""
+    return (
+        len(fields) >= 2
+        and all(math.isfinite(v) for v in fields)
+        and len(sweep_runs(fields)) == 1
+    )
+
+
+def is_single_segment(item, seg) -> bool:
+    return seg.kind == "Field" and is_single_sweep(segment_fields(item, seg))
+
+
+def prepare_hall(
+    plan, *, include_single: bool = True, allow_invalid_single: bool = False
+) -> list[HallInput]:
+    return prepare_sweeps(
+        plan,
+        "Hall",
+        "Resistance Ch2 (Ohms)",
+        include_single=include_single,
+        allow_invalid_single=allow_invalid_single,
+    )
+
+
+def prepare_sweeps(
+    plan,
+    kind,
+    channel,
+    *,
+    include_single: bool = True,
+    allow_invalid_single: bool = False,
+) -> list[HallInput]:
     """Read a resistance channel without dropping rows or changing sweep order."""
     result = []
     for index, seg in enumerate(plan.segments, 1):
         if seg.kind != "Field":
             continue
         item = plan.data[seg.source]
-        name = channel
-        if name not in item.headers:
-            raise ValueError(f"{item.path.name} 缺少 {kind} 通道 {name}。")
-        fields = item.column(field_column(item))[seg.start : seg.stop]
-        raw = item.column(item.headers.index(name))[seg.start : seg.stop]
-        try:
-            signal = [float(v) if str(v).strip() else math.nan for v in raw]
-        except ValueError as exc:
-            raise ValueError(f"{item.path.name} 的 {kind} 通道包含非数值。") from exc
-        if any(math.isinf(v) for v in signal):
-            raise ValueError(f"{item.path.name} 的 {kind} 通道包含无穷值。")
-        down, up = split_branches(fields, signal)
+        fields = segment_fields(item, seg)
+        single_by_field = is_single_sweep(fields)
+        if single_by_field and not include_single:
+            continue
+        key = f"F{seg.source + 1}_S{index}"
+        source = f"{item.path.name} 数据行 {seg.start + 1}–{seg.stop}"
         operation = "反对称" if kind == "Hall" else "对称化"
+        try:
+            name = channel
+            if name not in item.headers:
+                raise ValueError(f"{item.path.name} 缺少 {kind} 通道 {name}。")
+            raw = item.column(item.headers.index(name))[seg.start : seg.stop]
+            try:
+                signal = [float(v) if str(v).strip() else math.nan for v in raw]
+            except ValueError as exc:
+                raise ValueError(
+                    f"{item.path.name} 的 {kind} 通道包含非数值。"
+                ) from exc
+            if any(math.isinf(v) for v in signal):
+                raise ValueError(f"{item.path.name} 的 {kind} 通道包含无穷值。")
+            down, up = split_branches(fields, signal)
+        except ValueError as exc:
+            if single_by_field and allow_invalid_single:
+                result.append(
+                    HallInput(
+                        key,
+                        seg.temperature,
+                        source,
+                        ([], []),
+                        ([], []),
+                        "单向扫描（未通过单向校验）",
+                        error=str(exc),
+                    )
+                )
+                continue
+            raise
         note = (
             f"单向扫描：AB/CD 由实测支线及其倒序配对，单支{operation}"
             if not down[0] or not up[0]
@@ -157,9 +227,9 @@ def prepare_sweeps(plan, kind, channel) -> list[HallInput]:
         )
         result.append(
             HallInput(
-                f"F{seg.source + 1}_S{index}",
+                key,
                 seg.temperature,
-                f"{item.path.name} 数据行 {seg.start + 1}–{seg.stop}",
+                source,
                 down,
                 up,
                 note,
