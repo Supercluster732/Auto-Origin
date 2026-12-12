@@ -1,9 +1,11 @@
 import time
 import tkinter as tk
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
+from . import dialogs as messagebox
 from .appearance import (
     configure_appearance,
     enable_high_dpi,
@@ -13,8 +15,10 @@ from .appearance import (
 from .batch import discover_all, load_all, measurement_kind
 from .cleaning import apply_cleaning
 from .core import calculate_sample
+from .diagnostics import export_report
 from .electrical import ElectricalSettings, load_electrical, preprocess
 from .electrical_origin import ElectricalJob
+from .exporting import save_export
 from .magnetism import candidates, select_magnetic
 from .mt import mt_info
 from .plotting import PlotSettings
@@ -25,6 +29,7 @@ from .worker import start_import
 class App:
     def __init__(self, root):
         self.root = root
+        root.report_callback_exception = self.callback_error
         configure_appearance(root)
         self.data = []
         self.task = None
@@ -69,6 +74,9 @@ class App:
         self.calculator = None
         ttk.Button(sidebar, text="摩尔质量计算器", command=self.open_calculator).pack(
             fill="x", pady=(20, 4)
+        )
+        ttk.Button(sidebar, text="导出报错日志", command=self.export_errors).pack(
+            fill="x", pady=4
         )
         ttk.Label(
             sidebar,
@@ -1226,7 +1234,7 @@ class App:
         self.empty_state.place(relx=0.5, rely=0.58, anchor="center")
         self.import_button.configure(state="disabled")
         try:
-            from .thermal import load_thermal
+            from .thermal import load_thermal, thermal_name
 
             self.data = (
                 load_thermal(paths)
@@ -1250,21 +1258,25 @@ class App:
         if self.data:
             self.empty_state.place_forget()
         for index, item in enumerate(self.data):
+            if self.is_thermal():
+                condition = (
+                    f"样品 {item.temperature:.1f} K"
+                    if thermal_name(item.path)["heater"]
+                    else "热学原始数据"
+                )
+            elif self.is_electrical():
+                condition = "电学原始数据"
+            elif measurement_kind(item.path) == "MT":
+                condition = mt_info(item.path).name
+            else:
+                condition = f"MH / {item.temperature:g}K"
             self.table.insert(
                 "",
                 "end",
                 tags=("alternate",) if index % 2 else (),
                 values=(
                     item.path.name,
-                    "热学原始数据"
-                    if self.is_thermal()
-                    else "电学原始数据"
-                    if self.is_electrical()
-                    else (
-                        mt_info(item.path).name
-                        if measurement_kind(item.path) == "MT"
-                        else f"MH / {item.temperature:g}K"
-                    ),
+                    condition,
                     len(item.rows),
                     len(item.headers),
                     item.encoding,
@@ -1273,14 +1285,18 @@ class App:
         if self.is_thermal():
             self.thermal_panel.reset()
             self.status.set(
-                f"已读取 {len(self.data) // 2} 组热学扫场（每组两个文件）；请检查参数与坏点。"
+                f"已读取 {len(self.data) // 2} 组热学扫场，"
+                f"共 {len({d.temperature for d in self.data})} 个温度点。请检查参数与坏点。"
             )
             if self.data:
                 self.import_button.configure(state="normal")
             return
         if self.is_electrical():
+            skipped = sum(item.skipped_timestamp_rows for item in self.data)
+            note = f"，已跳过 {skipped} 行仅含时间戳的短记录" if skipped else ""
             self.status.set(
-                f"已读取 {len(self.data)} 个电学文件，共 {sum(len(item.rows) for item in self.data)} 行；点击导入后按当前容差切割。"
+                f"已读取 {len(self.data)} 个电学文件，共 {sum(len(item.rows) for item in self.data)} 行"
+                f"{note}。点击导入后按当前容差分段。"
             )
             if self.data:
                 self.import_button.configure(state="normal")
@@ -1456,6 +1472,23 @@ class App:
         self.status.set(self.last_progress)
         self.root.after(100, self.poll_task)
 
+    def callback_error(self, exc_type, exc, tb):
+        from tkinter.messagebox import showerror
+
+        from .diagnostics import record_error
+
+        record_error("界面异常", str(exc), exc.with_traceback(tb))
+        showerror("界面异常", f"{exc}\n\n可在左侧导出报错日志。", parent=self.root)
+
+    def export_errors(self):
+        destination = save_export(
+            self.root, export_report, title="导出报错日志",
+            initialfile=f"Auto-Origin-报错日志-{datetime.now():%Y%m%d-%H%M%S}.zip",
+            suffix=".zip", filetypes=[("ZIP 压缩包", "*.zip")],
+        )
+        if destination:
+            messagebox.showinfo("报错日志已导出", f"可将此文件发回排查：\n{destination}", parent=self.root)
+
     def poll_task(self):
         try:
             while self.events.poll():
@@ -1506,11 +1539,10 @@ class App:
             )
         else:
             self.status.set(f"任务未完成，最后阶段：{self.last_progress}")
+            detail = str(result[1]) if result else f"后台进程退出（{exitcode}）。"
             messagebox.showerror(
                 "导入失败",
-                str(result[1])
-                if result
-                else f"后台进程退出（{exitcode}）。最后阶段：{self.last_progress}",
+                f"{detail}\n最后阶段：{self.last_progress}\n可在左侧点击“导出报错日志”。",
             )
 
 

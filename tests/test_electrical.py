@@ -41,6 +41,38 @@ def test_electrical_reader_with_and_without_marker(tmp_path, marker):
     assert len(load_electrical([path, path])) == 1
 
 
+def test_short_timestamp_rows_do_not_split_a_field_sweep(tmp_path):
+    path = tmp_path / "2.dat"
+    header = "Comment,Time Stamp (s),Temperature (K),Field (Oe),Resistance Ch2 (Ohms)"
+    fields = [100, 50, 0, -50, -100]
+    rows = [f",100{i},4,{field},0.25" for i, field in enumerate(fields)]
+    path.write_text("[Data]\n" + header + "\n" + "\n,1000.5,,\n".join(rows))
+    item = load_electrical([path])[0]
+    assert item.rows == [row.split(",") for row in rows]
+    assert item.skipped_timestamp_rows == 4
+    assert [(s.kind, s.start, s.stop) for s in preprocess([item]).segments] == [
+        ("Field", 0, 5)
+    ]
+
+
+@pytest.mark.parametrize("bad_row", [",1,4", "note,1,", ",oops,", ",nan,", ",1,,,,"])
+def test_other_ragged_electrical_rows_report_the_source_line(tmp_path, bad_row):
+    path = tmp_path / "2.dat"
+    path.write_text(
+        "[Header]\n[Data]\nComment,Time Stamp (s),Temperature (K),Field (Oe),Signal\n"
+        "\n,1,4,50,1.2\n" + bad_row
+    )
+    with pytest.raises(ValueError, match="原文件第 6 行.*列数不一致"):
+        load_electrical([path])
+
+
+def test_only_short_timestamp_rows_cannot_supply_a_measurement(tmp_path):
+    path = tmp_path / "log.dat"
+    path.write_text("Temperature (K),Time Stamp (sec),Field (Oe)\n,1\n,2\n")
+    with pytest.raises(ValueError, match="仅有 2 行时间戳，没有测量数据"):
+        load_electrical([path])
+
+
 def test_rt_endpoint_and_sweep_zero_crossings_are_preserved():
     item = measurement(
         [300, 200, 100, 20, 2, 2, 2] + [2.01, 2, 1.99, 2, 2.01],

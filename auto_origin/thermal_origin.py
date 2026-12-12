@@ -12,8 +12,10 @@ from .thermal import (
     ThermalCleaningPlan,
     ThermalSettings,
     origin_source_name,
+    pair_thermal,
     process_thermal,
     temperature_scan,
+    thermal_name,
     tscan_uses_extrapolation,
 )
 
@@ -31,6 +33,10 @@ class ThermalResult:
     temperatures: int
     graphs: list[str]
     excluded_points: int
+
+
+def temperature_label(item):
+    return format(item.temperature, ".1f" if thermal_name(item.path).get("heater") else "g")
 
 
 def origin_smoother(sheet):
@@ -58,7 +64,7 @@ def origin_smoother(sheet):
     return smooth
 
 
-def write_stages(book, curve, settings, data, backgrounds):
+def write_stages(book, curve, settings, data, backgrounds_by_main):
     sheets = {}
     for kind, columns in curve.stages.items():
         sheet = book[0] if not sheets else book.add_sheet(kind)
@@ -125,11 +131,8 @@ def write_stages(book, curve, settings, data, backgrounds):
                 )
             sheet.set_label(0, str(data[curve.sources[0]].path), "C")
             sheet.set_label(3, str(data[curve.sources[1]].path), "C")
-            from .thermal import pair_thermal
-
-            pairs = {p.main: p for p in pair_thermal(data)}
             for source, offset in zip(curve.sources, (0, 3)):
-                bg = backgrounds[pairs[source].raw]
+                bg = backgrounds_by_main[source]
                 sheet.set_label(
                     offset + 1, f"background={bg['dT']}; raw data row {bg['rows']}", "C"
                 )
@@ -170,40 +173,44 @@ def write_stages(book, curve, settings, data, backgrounds):
     return sheets
 
 
-def make_graph(
-    op, name, entries, xlabel, ylabel, pointline=False, supports=None, note=""
-):
+def make_graph(op, name, entries, xlabel, ylabel, pointline=False):
     from .plotting import _set_inward_ticks
 
     graph = op.new_graph(lname=name, template="line")
     graph.set_int("title", 1)
+    graph.set_int("legendtranslationmode", 4)
     graph.set_int("legendupdatemode", 2)
     layer = graph[0]
     layer.set_float("width", 62)
     legend_entries = []
+    plots = []
     for i, (sheet, xcol, ycol, label) in enumerate(entries):
         plot = layer.add_plot(
             sheet, colx=xcol, coly=ycol, type="y" if pointline else "l"
         )
         if plot is None:
             raise RuntimeError(f"{name} 创建曲线失败。")
+        plots.append(plot)
+        legend_entries.append((i + 1, label))
+    if len(plots) > 1:
+        # Match electrical plots: one Object Manager group with independent styles.
+        layer.group(True, 0, len(plots) - 1)
+        plots[0].set_cmd("-gm 1")
+    for i, plot in enumerate(plots):
         plot.color = tuple(
             round(v * 255)
             for v in colorsys.hsv_to_rgb(
                 0.72 * (1 - i / max(1, len(entries) - 1)), 0.85, 0.8
             )
         )
-        plot.set_cmd("-wp 1.8")
-        legend_entries.append(
-            (f"\\l({i + 1}) {label}", supports[i] if supports else None)
-        )
+        plot.set_cmd("-wp 1.8", "-d 0")
     layer.axis("x").title = xlabel
     layer.axis("y").title = ylabel
     layer.rescale()
     _set_inward_ticks(layer)
     legend = layer.label("Legend")
     if legend is not None:
-        legend.text = field_legend(legend_entries) + ("\n" + note if note else "")
+        legend.text = field_legend(legend_entries)
         legend.set_int("fsize", 12)
         xmin, xmax = layer.axis("x").sfrom, layer.axis("x").sto
         ymin, ymax = layer.axis("y").sfrom, layer.axis("y").sto
@@ -263,18 +270,33 @@ def import_thermal(data, job, progress=None):
         sheet.from_dict({c: item.column(c) for c in range(len(item.headers))})
         sheet.set_labels(item.headers)
         sheet.set_label(0, str(item.path), "C")
+        if thermal_name(item.path)["heater"]:
+            column = item.headers.index("Temperature (K)")
+            sheet.set_label(column, "PPMS T (K)", "L")
+            sheet.set_label(
+                column, f"Sample: {item.temperature:.1f} K (main Hot/Cold mean)", "C"
+            )
         sheet.cols_axis(
             "".join("x" if h == "Field (Oe)" else "y" for h in item.headers)
         )
+    backgrounds_by_main = {
+        p.main: result.backgrounds[p.raw]
+        for p in pair_thermal(data)
+        if p.raw in result.backgrounds
+    }
+    labels = {
+        curve.temperature: temperature_label(data[curve.sources[0]]) + "K"
+        for curve in result.curves
+    }
     for curve in result.curves:
-        book = op.new_book("w", lname=f"{curve.temperature:g}K")
+        book = op.new_book("w", lname=labels[curve.temperature])
         book.set_int("title", 1)
         write_stages(
             book,
             curve,
             job.per_temperature.get(curve.temperature, job.settings),
             data,
-            result.backgrounds,
+            backgrounds_by_main,
         )
     graphs = []
     if result.curves:
@@ -290,23 +312,24 @@ def import_thermal(data, job, progress=None):
             hs = hbook[0] if i == 0 else hbook.add_sheet(kind)
             hs.name = kind
             hs.cols = 2 * len(result.curves)
-            entries, supports = [], []
+            entries = []
             for j, curve in enumerate(result.curves):
+                temperature = labels[curve.temperature]
                 hs.from_list(j * 2, curve.field_t, lname="B", units="T", axis="X")
                 hs.from_list(
                     j * 2 + 1,
                     getattr(curve, quantity),
-                    lname=f"{curve.temperature:g} K",
+                    lname=temperature,
                     units=unit,
                     axis="Y",
                 )
-                entries.append((hs, j * 2, j * 2 + 1, f"{curve.temperature:g} K"))
+                entries.append((hs, j * 2, j * 2 + 1, temperature))
                 support = curve.field_support[kind]
                 outside = support.count_outside(curve.field_t)
                 hs.set_label(
-                    j * 2 + 1, support.comment(outside, len(curve.field_t)), "C"
+                    j * 2 + 1, support.comment(outside, len(curve.field_t)), "Field coverage"
                 )
-                supports.append(support if outside else None)
+                hs.set_label(j * 2 + 1, temperature, "C")
             graphs.append(
                 make_graph(
                     op,
@@ -314,7 +337,6 @@ def import_thermal(data, job, progress=None):
                     entries,
                     "B (T)",
                     f"{kind} ({unit})",
-                    supports=supports,
                 )
             )
             ts = tbook[0] if i == 0 else tbook.add_sheet(kind)
@@ -325,7 +347,6 @@ def import_thermal(data, job, progress=None):
             ts.cols = len(values) + 1
             ts.from_list(0, temps, lname="Temperature", units="K", axis="X")
             entries = []
-            extrapolated_fields = False
             ordered_curves = sorted(result.curves, key=lambda c: c.temperature)
             for j, (b, y) in enumerate(values.items(), 1):
                 ts.from_list(j, y, lname=f"{b:g} T", units=unit, axis="Y")
@@ -335,10 +356,10 @@ def import_thermal(data, job, progress=None):
                     if math.isfinite(value) and tscan_uses_extrapolation(c, b, kind)
                 ]
                 if affected:
-                    ts.set_label(j, "使用外推的温度点：" + "、".join(affected), "C")
-                    extrapolated_fields = True
+                    ts.set_label(j, "使用外推的温度点：" + "、".join(affected), "Field coverage")
+                ts.set_label(j, f"{b:g} T", "C")
                 if any(math.isfinite(v) for v in y):
-                    entries.append((ts, 0, j, f"{b:g} T" + (" *" if affected else "")))
+                    entries.append((ts, 0, j, f"{b:g} T"))
             if entries:
                 graphs.append(
                     make_graph(
@@ -348,7 +369,6 @@ def import_thermal(data, job, progress=None):
                         "Temperature (K)",
                         f"{kind} ({unit})",
                         True,
-                        note="* 含外推温度点，见列注释" if extrapolated_fields else "",
                     )
                 )
     audit = op.new_book("w", lname="Thermal audit")

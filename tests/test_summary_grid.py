@@ -16,9 +16,7 @@ def test_summary_preserves_values_on_different_and_reversed_grids():
     assert curves[1] == [2, 3, 4, 5, 6]
 
 
-def test_transport_summary_counts_each_source_grid_and_marks_only_affected_curves(
-    monkeypatch,
-):
+def test_transport_keeps_branch_entries_and_shows_only_temperatures(monkeypatch):
     import sys
     from unittest.mock import MagicMock
 
@@ -28,23 +26,29 @@ def test_transport_summary_counts_each_source_grid_and_marks_only_affected_curve
     op = MagicMock()
     monkeypatch.setitem(sys.modules, "originpro", op)
     curves = []
-    for label, grid in (("2K", [-1.05, -1, 0, 1, 1.05]), ("5K", [-0.5, 0, 0.5])):
+    for label, grid, support in (
+        ("2K · sweep · branch 1", [-1.05, -1, 0, 1, 1.05], FieldRange(-1, 1)),
+        ("2K · sweep · branch 2", [-1.05, -1, 0, 1, 1.05], FieldRange(-1.05, 1)),
+        ("5K", [-0.5, 0, 0.5], FieldRange(-1, 1)),
+    ):
         source = MagicMock()
         source.to_list.side_effect = {0: grid, 1: list(grid)}.__getitem__
-        curves.append((label, source, 0, 1, "µΩ cm", FieldRange(-1, 1)))
+        curves.append((label, source, 0, 1, "µΩ cm", support))
     plot_transport("HALL", curves, "Hall resistivity")
     book = op.new_book.return_value
     index = book.add_sheet.return_value
     index.from_list.assert_any_call(
-        6, [-1, -1], lname="Measured support min (T)", axis="N"
+        6, [-1, -1.05, -1], lname="Measured support min (T)", axis="N"
     )
     index.from_list.assert_any_call(
-        7, [1, 1], lname="Measured support max (T)", axis="N"
+        7, [1, 1, 1], lname="Measured support max (T)", axis="N"
     )
     index.from_list.assert_any_call(
-        8, [2, 0], lname="Extrapolated grid points", axis="N"
+        8, [2, 1, 0], lname="Extrapolated grid points", axis="N"
     )
-    index.from_list.assert_any_call(9, [5, 3], lname="Grid points", axis="N")
-    assert "2/5" in book[0].set_label.call_args_list[0].args[1]
+    index.from_list.assert_any_call(9, [5, 5, 3], lname="Grid points", axis="N")
+    assert [c.args for c in book[0].set_label.call_args_list] == [
+        (1, "2K", "C"), (2, "2K", "C"), (3, "5K", "C")
+    ]
     legend = op.new_graph.return_value[0].label.return_value.text
-    assert "2K *" in legend and "5K *" not in legend and "[-1, 1] T" in legend
+    assert legend.splitlines() == [r"\l(1) 2K", r"\l(2) 2K", r"\l(3) 5K"]

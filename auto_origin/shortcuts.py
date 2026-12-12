@@ -4,7 +4,9 @@ import json
 import os
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import ttk
+
+from . import dialogs as messagebox
 
 DEFAULTS = {
     "选点 / 框选": "Ctrl+1",

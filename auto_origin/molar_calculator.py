@@ -16,10 +16,11 @@
 import tkinter as tk
 from collections import defaultdict
 from math import isfinite
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
 from periodictable import elements
 
+from . import dialogs as messagebox
 from .atomic_masses import atomic_masses
 
 ATOMIC_MASS = {

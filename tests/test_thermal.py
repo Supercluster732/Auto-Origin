@@ -518,3 +518,101 @@ def test_kappa_uses_up_sweep_main_power(tmp_path):
     curve = process_thermal(load_thermal(paths), settings).curves[0]
     assert curve.power == pytest.approx([0.002, 0.003, 0.004, 0.005, 0.006])
     assert curve.kappa == pytest.approx([1, 1.5, 2, 2.5, 3])
+
+
+def heater_sweep(folder, direction, heater="0010", ppms=2, values=((5, 7), (6, 8))):
+    main, raw = data_pair(folder, "n9_9" if direction.startswith("n") else "9_n9", ppms)
+    name = f"{ppms}K_{heater}_{direction}"
+    p = main.rename(folder / name)
+    r = raw.rename(folder / (name + f"{ppms}K raw data"))
+    lines = p.read_text().splitlines()
+    rows = [
+        f"{line}\t{cold}\t{hot}\t99\t99" for line, (cold, hot) in zip(lines[1:], values)
+    ]
+    p.write_text(lines[0] + "\tCold\tHot\tCold mean\tHot mean\n" + "\n".join(rows))
+    return [p, r]
+
+
+def test_heater_all_rows_weighted_and_rounded_after_pairing(tmp_path):
+    from auto_origin.thermal import (
+        read_thermal,
+        selected_thermal_files,
+        temperature_scan,
+    )
+
+    up = heater_sweep(tmp_path, "n9_p9", values=[(4, 6), (5, 7), (6, 8)])
+    down = heater_sweep(tmp_path, "p9_n9", values=[(6, 8), (7, 9), ("NaN", 8)])
+    other = heater_sweep(tmp_path, "n9_p9", "0013")
+    assert thermal_name(up[0])["heater"] == "0010"
+    assert read_thermal(up[0]).temperature == 6.0
+    assert read_thermal(down[0]).temperature == 7.5
+    assert set(selected_thermal_files([up[0]])) == set(up)
+    assert set(selected_thermal_files([other[1]])) == set(other)
+    assert (
+        process_thermal(load_thermal(up) + load_thermal(down)).curves[0].temperature
+        == 6.6
+    )
+    data = load_thermal(up + down)
+    assert {d.temperature for d in data} == {6.6}
+    assert {p.temperature for p in pair_thermal(data)} == {6.6}
+    assert data[0].column(data[0].headers.index("Temperature (K)")) == [2, 2, 2]
+    curves = process_thermal(data).curves
+    assert temperature_scan(curves, [0], "seebeck")[0] == [6.6]
+
+
+def test_heater_rounding_is_half_up_and_keeps_one_decimal(tmp_path):
+    from auto_origin.thermal_origin import temperature_label
+
+    paths = heater_sweep(tmp_path, "n9_p9", values=[(6, 6.1), (6, 6.1)])
+    data = load_thermal(paths)
+    assert {temperature_label(d) for d in data} == {"6.1"}
+    paths = heater_sweep(tmp_path, "p9_n9", values=[(5, 7), (5, 7)])
+    assert {temperature_label(d) for d in load_thermal(paths)} == {"6.0"}
+
+
+@pytest.mark.parametrize(("heater", "ppms"), [("0011", 2), ("0010", 5)])
+def test_heater_different_conditions_cannot_share_raw_or_sweeps(tmp_path, heater, ppms):
+    up = heater_sweep(tmp_path, "n9_p9")
+    other = heater_sweep(tmp_path, "n9_p9", heater, ppms)
+    down = heater_sweep(tmp_path, "p9_n9", heater, ppms)
+    with pytest.raises(ValueError, match="同时选择"):
+        load_thermal([up[0], other[1]])
+    with pytest.raises(ValueError, match="重合"):
+        load_thermal(up + down)
+
+
+def test_heater_no_hot_cold_never_uses_ppms(tmp_path):
+    paths = heater_sweep(tmp_path, "n9_p9", values=[("NaN", 6), (6, "")])
+    with pytest.raises(ValueError, match="Hot.*Cold"):
+        load_thermal(paths)
+    paths[0].write_text(paths[0].read_text().replace("\tHot\t", "\tOther\t"))
+    with pytest.raises(ValueError, match="Hot.*Cold"):
+        load_thermal(paths)
+
+
+def test_cleaning_temperature_navigation_keeps_channel_and_sweep(tmp_path):
+    import tkinter as tk
+
+    from auto_origin.cleaning_gui import CleaningDialog
+
+    paths = data_pair(tmp_path, "9_n9", 10)
+    paths += data_pair(tmp_path, "n9_9", 20)[::-1] + data_pair(tmp_path, "9_n9", 20)
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        dialog = CleaningDialog(root, load_thermal(paths), thermal=True)
+        dialog.window.withdraw()
+        dialog.channel_box.current(dialog.channels.index("dN mean"))
+        dialog.change_region()
+        dialog.step_region(1)
+        assert dialog.source == 4
+        assert dialog.channel == "dN mean"
+        dialog.selected_rows = {0}
+        dialog.mark()
+        assert (4, 0, "dN mean") in dialog.editor.excluded
+        dialog.step_region(-1)
+        assert dialog.source == 0
+        assert dialog.channel == "dN mean"
+        dialog.cancel()
+    finally:
+        root.destroy()

@@ -9,30 +9,32 @@ from pathlib import Path
 
 
 def run_import(events, data, sample, magnetic, settings):
-    from .electrical import ElectricalSettings
-    from .electrical_origin import ElectricalJob, import_electrical
-    from .hall_origin import HallJob
-    from .magnetic_cleaning import MagneticJob
-    from .mr_origin import MRJob
-    from .origin import import_batch
-    from .thermal_origin import ThermalJob, import_thermal
+    from .diagnostics import log_directory
 
-    log_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "AutoOrigin"
-    log_dir.mkdir(parents=True, exist_ok=True)
-    log_path = log_dir / f"task-{os.getpid()}.log"
-    logging.basicConfig(
-        filename=log_path,
-        level=logging.INFO,
-        encoding="utf-8",
-        format="%(asctime)s %(message)s",
-        force=True,
-    )
+    log_path = None
 
     def progress(message):
         logging.info(message)
         events.send(("progress", message))
 
     try:
+        log_dir = log_directory()
+        log_path = log_dir / f"task-{os.getpid()}.log"
+        logging.basicConfig(
+            filename=log_path,
+            level=logging.INFO,
+            encoding="utf-8",
+            format="%(asctime)s %(message)s",
+            force=True,
+        )
+        from .electrical import ElectricalSettings
+        from .electrical_origin import ElectricalJob, import_electrical
+        from .hall_origin import HallJob
+        from .magnetic_cleaning import MagneticJob
+        from .mr_origin import MRJob
+        from .origin import import_batch
+        from .thermal_origin import ThermalJob, import_thermal
+
         progress(f"任务日志：{log_path}")
         if isinstance(settings, ThermalJob):
             results = import_thermal(data, settings, progress=progress)
@@ -83,7 +85,7 @@ def run_import(events, data, sample, magnetic, settings):
     except Exception:
         error = traceback.format_exc()
         logging.error(error)
-        events.send(("error", f"{error}\n日志：{log_path}"))
+        events.send(("error", f"{error}\n日志：{log_path}" if log_path else error))
     finally:
         events.close()
 

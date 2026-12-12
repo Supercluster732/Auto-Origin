@@ -2,8 +2,9 @@
 
 import math
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
+from . import dialogs as messagebox
 from .appearance import scrollable_body, size_dialog
 from .field_coverage import EXTRAPOLATION_LIMIT_OE, reaches_extrapolation_limit
 from .hall import HallSettings, prepare_hall

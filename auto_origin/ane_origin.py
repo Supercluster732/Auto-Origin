@@ -71,12 +71,11 @@ def write_ane(book, curves):
             name = label + suffix
             sheet.from_list(col, values, lname=name, units="µΩ cm", axis="Y")
             support = curve.field_support[branch] if curve.field_support else None
-            comment = (
-                support.comment(support.count_outside(grid), len(grid))
-                if support
-                else ""
-            )
-            sheet.set_label(col, comment, "C")
+            if support:
+                sheet.set_label(
+                    col, support.comment(support.count_outside(grid), len(grid)), "Field coverage"
+                )
+            sheet.set_label(col, temperature, "C")
             records.append(
                 (curve.key, curve.temperature, curve.hall_sheet, name, col + 1)
             )
@@ -84,7 +83,7 @@ def write_ane(book, curves):
     return records
 
 
-def plot_ane(sheet, records, supports=()):
+def plot_ane(sheet, records):
     """Plot every anomalous Hall branch against the common field column."""
     import originpro as op
 
@@ -93,6 +92,7 @@ def plot_ane(sheet, records, supports=()):
         raise RuntimeError("Origin 无法创建 AHEGraph。")
     graph.lname = "AHEGraph"
     graph.set_int("title", 1)
+    graph.set_int("legendupdatemode", 2)
     layer = graph[0]
     for _, _, _, _, col in records:
         if layer.add_plot(sheet, colx=0, coly=col - 1, type="l") is None:
@@ -103,16 +103,8 @@ def plot_ane(sheet, records, supports=()):
     layer.axis("y").title = "Anomalous Hall resistivity (µΩ cm)"
     legend = layer.label("Legend")
     if legend is not None:
-        grid = sheet.to_list(0) if supports else []
-        entries = []
-        for i, (*_, name, _col) in enumerate(records):
-            support = supports[i] if supports else None
-            uses_extrapolation = support and (
-                support.outside(grid[0]) or support.outside(grid[-1])
-            )
-            entries.append(
-                (rf"\l({i + 1}) {name}", support if uses_extrapolation else None)
-            )
-        legend.text = field_legend(entries)
+        legend.text = field_legend(
+            (i, f"{temperature:g}K") for i, (_, temperature, _, _, _) in enumerate(records, 1)
+        )
     layer.rescale()
     return graph

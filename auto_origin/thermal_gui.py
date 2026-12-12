@@ -2,12 +2,13 @@
 
 import tkinter as tk
 from dataclasses import replace
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
+from . import dialogs as messagebox
 from .appearance import scrollable_body, size_dialog, style_card
 from .field_coverage import EXTRAPOLATION_LIMIT_OE
 from .thermal import ThermalSettings
-from .thermal_origin import ThermalJob
+from .thermal_origin import ThermalJob, temperature_label
 
 
 class ThermalPanel:
@@ -183,7 +184,8 @@ class ThermalPreviewDialog:
         self.preview_data = None
         self.plot_limits = None
         self.cache = {}
-        self.temperatures = sorted({d.temperature for d in data})
+        labels = {d.temperature: temperature_label(d) for d in data}
+        self.temperatures = sorted(labels)
         self.current = 0
         self.configs = {
             t: job.per_temperature.get(t, job.settings) for t in self.temperatures
@@ -200,7 +202,7 @@ class ThermalPreviewDialog:
         self.temperature = ttk.Combobox(
             nav,
             state="readonly",
-            values=[f"{t:g} K" for t in self.temperatures],
+            values=[f"{labels[t]} K" for t in self.temperatures],
             width=15,
         )
         self.temperature.current(0)

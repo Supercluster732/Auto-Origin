@@ -2,8 +2,10 @@
 
 import functools
 import gc
+import logging
 import sys
 import threading
+import time
 import traceback
 
 _state = threading.local()
@@ -12,7 +14,29 @@ _state = threading.local()
 def attach_origin(op):
     """Nested MH/MT imports share the outer batch connection."""
     if getattr(_state, "depth", 0) <= 1:
-        op.attach()
+        for attempt in range(3):
+            try:
+                op.attach()
+                break
+            except Exception as exc:
+                # COM explicitly rejected the call or asked the client to retry.
+                code = getattr(exc, "hresult", None)
+                if code is None:
+                    code = getattr(exc, "winerror", None)
+                if code is None and exc.args:
+                    code = exc.args[0]
+                if not isinstance(code, int) or (code & 0xFFFFFFFF) not in {
+                    0x80010001, 0x8001010A,
+                } or attempt == 2:
+                    raise
+                logging.warning("Origin 正忙，将重试连接（%d/2，HRESULT=%#x）", attempt + 1, code & 0xFFFFFFFF)
+                time.sleep(0.5 * (attempt + 1))
+        try:
+            version = op.lt_float("@V")
+        except Exception:
+            logging.debug("Origin 版本读取失败", exc_info=True)
+        else:
+            logging.info("Origin 已连接，版本号 @V=%s", version)
 
 
 def release_origin_after_task(function):

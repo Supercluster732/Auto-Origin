@@ -4,8 +4,9 @@ import json
 import math
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
+from . import dialogs as messagebox
 from .appearance import scrollable_body, size_dialog
 from .cleaning import (
     CleaningEditor,
@@ -53,6 +54,7 @@ class CleaningDialog:
             from .thermal import ThermalCleaningPlan
 
             self.plan_type = ThermalCleaningPlan
+            self.thermal_channels = {}
         self.channels = self.plan_type.channels
         self.value_name = "磁矩" if magnetic else "电阻"
         self.value_unit = "emu" if magnetic else "Ω"
@@ -370,6 +372,18 @@ class CleaningDialog:
             self.axis_box.configure(values=axes)
         self.regions = [(0, len(item.rows), "All")]
         labels = [f"全部数据 · {len(item.rows)} 行"]
+        if self.thermal:
+            from .thermal import thermal_name
+
+            if self.channel_box.get():
+                self.thermal_channels[self.thermal_main] = self.channel_box.get()
+            name = thermal_name(item.path)
+            self.thermal_main = not name["raw"]
+            temperature_label = "PPMS (K)" if name["heater"] else "温度 (K)"
+            self.table.heading("temperature", text=temperature_label)
+            self.axis_box.configure(values=["原始数据行号", "磁场 (T)", temperature_label])
+            if name["heater"]:
+                labels[0] = f"样品 {item.temperature:.1f} K · {labels[0]}"
         for segment in sorted(
             self.segments,
             key=lambda s: (s.kind != "Field", s.temperature or 0, s.start),
@@ -389,13 +403,7 @@ class CleaningDialog:
             labels = labels[1:] + labels[:1]
         self.region_box.configure(values=labels)
         self.region_box.current(0)
-        self.channel_box.configure(
-            values=["Moment"] if self.magnetic else ["Resistance Ch1", "Resistance Ch2"]
-        )
         if self.thermal:
-            from .thermal import thermal_name
-
-            self.thermal_main = not thermal_name(item.path)["raw"]
             relevant = (
                 self.plan_type.channels
                 if self.thermal_main
@@ -403,8 +411,14 @@ class CleaningDialog:
             )
             self.channels = tuple(c for c in relevant if c in item.headers)
             self.channel_box.configure(values=self.channels)
-        self.channel_box.current(0)
-        if not self.magnetic and not self.thermal:
+            previous = self.thermal_channels.get(self.thermal_main)
+            self.channel_box.current(
+                self.channels.index(previous) if previous in self.channels else 0
+            )
+        elif self.magnetic:
+            self.channel_box.configure(values=["Moment"])
+            self.channel_box.current(0)
+        else:
             present = tuple(c for c in CleaningPlan.channels if c in item.headers)
             self.channels = present or CleaningPlan.channels
             self.channel_box.configure(
@@ -426,14 +440,28 @@ class CleaningDialog:
 
     def step_region(self, direction):
         if self.thermal:
+            from .thermal import thermal_name
+
             temperatures = sorted({d.temperature for d in self.data})
             index = temperatures.index(self.data[self.source].temperature) + direction
             if 0 <= index < len(temperatures):
-                target = next(
+                current = thermal_name(self.data[self.source].path)
+
+                def priority(i):
+                    name = thermal_name(self.data[i].path)
+                    return (
+                        name["raw"] != current["raw"],
+                        self.channel not in self.data[i].headers,
+                        name["a"].startswith("n") != current["a"].startswith("n"),
+                        (name["a"], name["b"]) != (current["a"], current["b"]),
+                    )
+
+                candidates = (
                     i
                     for i, d in enumerate(self.data)
                     if d.temperature == temperatures[index]
                 )
+                target = min(candidates, key=priority)
                 self.file_box.current(target)
                 self.change_file()
             return
@@ -483,7 +511,7 @@ class CleaningDialog:
         item = self.data[self.source]
         start, stop, _ = self.scope
         column = None
-        if self.axis.get() == "温度 (K)":
+        if self.axis.get() in ("温度 (K)", "PPMS (K)"):
             column = item.headers.index("Temperature (K)")
         elif self.axis.get() == "磁场 (T)":
             column = field_column(item)

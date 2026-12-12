@@ -4,7 +4,7 @@ import csv
 from pathlib import Path
 
 from .cleaning import CHANNELS, CleaningPlan, data_signatures
-from .core import read_dat
+from .electrical import read_electrical_dat
 
 FLAGS = ("Exclude_Ch1", "Exclude_Ch2")
 REASONS = ("Exclude_Reason_Ch1", "Exclude_Reason_Ch2")
@@ -52,7 +52,7 @@ def save_marked_dat(data, plan, source, destination):
     if destination.resolve() in {item.path.resolve() for item in data}:
         raise ValueError("请使用新文件名，不能覆盖原始 DAT。")
     item = data[source]
-    current = read_dat(item.path, required={"Temperature (K)"}, allow_plain=True)
+    current = read_electrical_dat(item.path)
     if current.headers != item.headers or current.rows != item.rows:
         raise ValueError("源文件已发生变化，请重新读取后再另存。")
     lines = item.path.read_text(encoding=current.encoding).splitlines()

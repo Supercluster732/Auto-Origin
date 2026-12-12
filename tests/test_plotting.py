@@ -43,6 +43,9 @@ class _FakeLayer:
     def set_int(self, name, value):
         self.int_props[name] = value
 
+    def set_float(self, name, value):
+        pass
+
     def group(self, enabled=True, begin=-1, end=-1):
         self.group_calls.append((enabled, begin, end))
 
@@ -88,6 +91,22 @@ def test_plot_settings_validate_and_normalize_width():
     settings = PlotSettings("point", "3")
     assert settings.plot_type == "point"
     assert settings.line_width == 3.0
+
+
+@pytest.mark.parametrize("pointline", [False, True])
+@pytest.mark.parametrize("count", [1, 3])
+def test_thermal_curves_share_one_group_and_keep_colors(pointline, count):
+    from auto_origin.thermal_origin import make_graph
+
+    graph = _FakeGraph()
+    op = SimpleNamespace(new_graph=lambda **kwargs: graph)
+    entries = [(object(), 0, i + 1, str(i)) for i in range(count)]
+    make_graph(op, "TScan" if pointline else "HScan", entries, "X", "Y", pointline)
+    layer = graph.layer
+    assert layer.group_calls == ([(True, 0, count - 1)] if count > 1 else [])
+    assert len({p.color for p in layer.plots}) == count
+    assert (("-gm 1",) in layer.plots[0].commands) == (count > 1)
+    assert all(args["type"] == ("y" if pointline else "l") for _, args in layer.plot_args)
 
 
 @pytest.mark.parametrize(

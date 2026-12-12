@@ -25,7 +25,8 @@ from auto_origin.thermal import (
 def main():
     data = load_thermal(discover_thermal(Path(sys.argv[1])))
     if "--small" in sys.argv:
-        data = [d for d in data if d.temperature == 10]
+        first = min(d.temperature for d in data)
+        data = [d for d in data if d.temperature == first]
     exporter.attach_origin = lambda origin: origin.set_show(False)
     owned = None
     books = None
@@ -50,17 +51,18 @@ def main():
             sheet = book[0]
             field = item.headers.index("Field (Oe)")
             assert sheet.to_list(field)[:2] == item.column(field)[:2]
-        temperatures = sorted({d.temperature for d in data})
+        labels = {d.temperature: exporter.temperature_label(d) + "K" for d in data}
+        temperatures = sorted(labels)
+        pairs = pair_thermal(data)
         checks = []
         for t in temperatures:
-            book = books[f"{t:g}K"]
+            book = books[labels[t]]
             assert [s.name for s in book] == ["S", "N", "κ"]
-            pairs = [
+            pair = next(
                 p
-                for p in pair_thermal(data)
+                for p in pairs
                 if p.temperature == t and p.start_t < 0 < p.end_t
-            ]
-            pair = pairs[0]
+            )
             main = data[pair.main]
             bg = background(data[pair.raw])
             assert math.isclose(
@@ -84,9 +86,17 @@ def main():
             assert max(abs(a + b) for a, b in zip(n, reversed(n))) < 1e-10
             checks.append({"temperature": t, "rows": len(s)})
         assert [s.name for s in books["TScan"]] == ["S", "N", "κ"]
+        for kind in ("S", "N", "κ"):
+            assert books["TScan"][kind].to_list(0) == temperatures
+            for i, t in enumerate(temperatures):
+                assert books["HScan"][kind].get_label(2 * i + 1, "L") == labels[t]
         graphs = list(op.pages("g"))
         assert len(graphs) == 6
         for i, graph in enumerate(graphs):
+            plots = graph[0].plot_list()
+            assert [p.group for p in plots] == (
+                [1] + [2] * (len(plots) - 1) if len(plots) > 1 else [0]
+            )
             assert graph.save_fig(
                 str(target.with_name(f"thermal_graph_{i + 1}.png")), width=1200
             )

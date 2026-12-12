@@ -17,6 +17,7 @@ class Measurement:
     rows: list[list[str]]
     encoding: str
     temperature: float | None
+    skipped_timestamp_rows: int = 0
 
     def column(self, index: int) -> list:
         values = [row[index] for row in self.rows]
@@ -29,8 +30,23 @@ class Measurement:
             return values
 
 
+def _timestamp_only(row: list[str], index: int | None) -> bool:
+    if index is None or index >= len(row):
+        return False
+    if any(cell.strip() for i, cell in enumerate(row) if i != index):
+        return False
+    try:
+        return math.isfinite(float(row[index]))
+    except ValueError:
+        return False
+
+
 def read_dat(
-    path: Path, *, required: set[str] | None = None, allow_plain: bool = False
+    path: Path,
+    *,
+    required: set[str] | None = None,
+    allow_plain: bool = False,
+    skip_short_timestamp_rows: bool = False,
 ) -> Measurement:
     path = Path(path)
     if path.suffix.lower() != ".dat":
@@ -67,12 +83,30 @@ def read_dat(
         raise ValueError(
             f"{path.name}：缺少列 {', '.join(sorted(required - set(headers)))}。"
         )
+    timestamp_index = None
+    if skip_short_timestamp_rows:
+        indices = [
+            i
+            for i, name in enumerate(headers)
+            if name.casefold() in ("time stamp (s)", "time stamp (sec)")
+        ]
+        if len(indices) == 1:
+            timestamp_index = indices[0]
     rows = []
+    skipped = 0
     for row in reader:
         if not row or not any(cell.strip() for cell in row):
             continue
         if len(row) != len(headers):
-            raise ValueError(f"{path.name}：数据区第 {reader.line_num} 行列数不一致。")
+            # ETO interleaves short timestamp records between channel readings.
+            if len(row) < len(headers) and _timestamp_only(row, timestamp_index):
+                skipped += 1
+                continue
+            line = reader.line_num + (marker + 1 if marker is not None else 0)
+            raise ValueError(
+                f"{path.name}：原文件第 {line} 行列数不一致"
+                f"（表头 {len(headers)} 列，此行 {len(row)} 列）。"
+            )
         for name in required:
             value = row[headers.index(name)].strip()
             if value:
@@ -86,10 +120,12 @@ def read_dat(
                     raise ValueError(f"{path.name}：{name} 包含无穷值。")
         rows.append(row)
     if not rows:
+        if skipped:
+            raise ValueError(f"{path.name}：仅有 {skipped} 行时间戳，没有测量数据。")
         raise ValueError(f"{path.name}：只有表头，没有测量数据。")
     match = re.search(r"(\d+(?:\.\d+)?)\s*K(?:\b|_)", path.stem, re.I)
     temperature = float(match[1]) if match else None
-    return Measurement(path.resolve(), headers, rows, encoding, temperature)
+    return Measurement(path.resolve(), headers, rows, encoding, temperature, skipped)
 
 
 def discover(folder: Path) -> list[Path]:

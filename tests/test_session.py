@@ -50,3 +50,19 @@ def test_batch_attaches_only_once(monkeypatch):
     batch()
     op.attach.assert_called_once_with()
     op.detach.assert_called_once_with()
+
+
+def test_busy_origin_retries_only_attachment(monkeypatch):
+    monkeypatch.setattr("auto_origin.session.time.sleep", Mock())
+    busy = OSError(-2147417846, "retry later")
+    op = SimpleNamespace(attach=Mock(side_effect=[busy, None]))
+    attach_origin(op)
+    assert op.attach.call_count == 2
+    op.attach = Mock(side_effect=busy)
+    with pytest.raises(OSError):
+        attach_origin(op)
+    assert op.attach.call_count == 3
+    op.attach = Mock(side_effect=ValueError("unrelated failure"))
+    with pytest.raises(ValueError):
+        attach_origin(op)
+    op.attach.assert_called_once()

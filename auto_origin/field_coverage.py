@@ -62,17 +62,5 @@ class FieldRange:
 
 
 def field_legend(entries):
-    """Each legend entry carries a range only when its trace uses extrapolation."""
-    ranges = {support for _, support in entries if support is not None}
-    if not ranges:
-        return "\n".join(label for label, _ in entries)
-    if len(ranges) == 1:
-        lines = [label + (" *" if support else "") for label, support in entries]
-        lines.extend((f"* 实测 {next(iter(ranges)).label}", "   区间外为外推"))
-    else:
-        lines = [
-            f"{label}  {support.label}" if support else label
-            for label, support in entries
-        ]
-        lines.append("标注区间外为外推")
-    return "\n".join(lines)
+    """Label existing legend entries in plot order, including repeated temperatures."""
+    return "\n".join(rf"\l({plot_index}) {label}" for plot_index, label in entries)

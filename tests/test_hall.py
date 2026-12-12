@@ -6,7 +6,7 @@ from auto_origin.hall import HallSettings, fit_slope, physical_columns, split_br
 
 
 def test_extrapolation_counts_follow_measured_channel_and_mirrored_partner():
-    from auto_origin.field_coverage import FieldRange, field_legend
+    from auto_origin.field_coverage import FieldRange
     from auto_origin.hall import HallInput
 
     grid = [i / 200 for i in range(-1800, 1801)]
@@ -23,8 +23,6 @@ def test_extrapolation_counts_follow_measured_channel_and_mirrored_partner():
     assert both.field_support == (FieldRange(-1, 1.2), FieldRange(-1.2, 1))
     with pytest.raises(ValueError, match="1000 Oe"):
         both.validate_grid(HallSettings(start_oe=-11000, end_oe=11000))
-    assert "[-1, 1] T" in field_legend([("2K", support)])
-    assert "外推" not in field_legend([("2K", None)])
 
 
 def test_split_at_turn_not_equal_row_halves_and_preserve_missing():

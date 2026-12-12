@@ -185,7 +185,7 @@ def plot_transport(name, curves, ylabel):
     graph.lname = name + "Graph"
     graph.set_int("title", 1)
     graph.set_int("legendtranslationmode", 4)  # Long Name, never the source comment.
-    graph.set_int("legendupdatemode", 2)  # Keep one legend entry per temperature.
+    graph.set_int("legendupdatemode", 2)  # Preserve the custom legend entries.
     layer = graph[0]
     layer.set_float("width", 62)
     group_labels = list(
@@ -207,13 +207,11 @@ def plot_transport(name, curves, ylabel):
         name_counts[group] = occurrence + 1
         display_name = group + (str(occurrence) if occurrence else "")
         sheet.from_list(i + 1, aligned[i], lname=display_name, units=unit, axis="Y")
-        comment = source.get_label(ycol, "C") if name.startswith("sigma") else ""
         outside = support.count_outside(xs) if support else None
-        if support:
-            comment = " · ".join(
-                filter(None, (comment, support.comment(outside, len(xs))))
-            )
-        sheet.set_label(i + 1, comment, "C")
+        if name.startswith("sigma"):
+            sheet.set_label(i + 1, source.get_label(ycol, "C"), "Calculation note")
+        # Origin's Object Manager uses the plotted column comment as its caption.
+        sheet.set_label(i + 1, group, "C")
         source_records.append(
             (
                 i + 2,
@@ -242,7 +240,7 @@ def plot_transport(name, curves, ylabel):
         legend_key = (group, support if outside else None)
         if legend_key not in seen:
             seen.add(legend_key)
-            legend_entries.append((rf"\l({i + 1}) {group}", legend_key[1]))
+            legend_entries.append((i + 1, group))
     if len(plot_styles) > 1:
         # One Object Manager group controls visibility of all data, not axes.
         layer.group(True, 0, len(plot_styles) - 1)

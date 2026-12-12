@@ -3,10 +3,8 @@
 import hashlib
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import ClassVar
-
-from .core import Measurement
 
 CHANNELS = ("Resistance Ch1 (Ohms)", "Resistance Ch2 (Ohms)")
 
@@ -104,10 +102,7 @@ def apply_cleaning(data, plan=None):
     if plan is None:
         return data
     plan.validate(data)
-    result = [
-        Measurement(d.path, d.headers, d.rows.copy(), d.encoding, d.temperature)
-        for d in data
-    ]
+    result = [replace(d, rows=d.rows.copy()) for d in data]
     changed_rows = set()
     for source, row, channel in plan.excluded:
         if (source, row) not in changed_rows:

@@ -2,8 +2,9 @@
 
 import math
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import ttk
 
+from . import dialogs as messagebox
 from .appearance import scrollable_body, size_dialog
 
 MODES = {

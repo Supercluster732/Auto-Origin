@@ -2,8 +2,9 @@
 
 import math
 import tkinter as tk
-from tkinter import font, messagebox, ttk
+from tkinter import font, ttk
 
+from . import dialogs as messagebox
 from .appearance import scrollable_body, size_dialog
 from .cleaning import CHANNELS, data_signatures, finite_resistance
 from .electrical import field_column

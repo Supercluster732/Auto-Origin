@@ -50,9 +50,7 @@ def interpolate_measured(x, y, grid):
 
 
 def main():
-    source = Path(sys.argv[1])
-    if not source.is_file():
-        source = Path("artifacts/hall_reference_raw.dat")
+    source = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("artifacts/hall_reference_raw.dat")
     data = load_electrical([source])
     measurement = data[0]
     plan = preprocess(data)

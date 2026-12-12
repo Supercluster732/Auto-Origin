@@ -625,8 +625,7 @@ def import_electrical(
             ane_records = write_ane(summary, ane_curves)
             ane_book = summary.name
             progress(f"绘制 AHEGraph：{len(ane_records)} 条反常霍尔曲线")
-            supports = [r for c in ane_curves for r in c.field_support]
-            ane_graph = plot_ane(summary[0], ane_records, supports).name
+            ane_graph = plot_ane(summary[0], ane_records).name
         manifest = new_book("Preprocess_Index")
         manifest[0].cols = 9
         headers = [

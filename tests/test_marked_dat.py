@@ -9,8 +9,9 @@ def test_marked_copy_roundtrip_and_restore(tmp_path):
     source = tmp_path / "raw.dat"
     source.write_text(
         "[Header]\n备注,原始测试\n[Data]\nTemperature (K),Field (Oe),"
-        "Resistance Ch1 (Ohms),Resistance Ch2 (Ohms)\n"
-        "2,90000,1.23456789012345,0.2\n2,0,2,0.3\n2,-90000,3,0.4\n",
+        "Resistance Ch1 (Ohms),Resistance Ch2 (Ohms),Time Stamp (s),Comment\n"
+        "2,90000,1.23456789012345,0.2,1000,\n,,,,1001\n"
+        "2,0,2,0.3,1002,\n2,-90000,3,0.4,1003,\n",
         encoding="utf-8",
     )
     original = source.read_bytes()
@@ -27,7 +28,7 @@ def test_marked_copy_roundtrip_and_restore(tmp_path):
     loaded = load_electrical([moved, source])
     plan = marked_plan(loaded)
     assert plan.excluded == editor.plan().excluded
-    assert [row[:4] for row in loaded[0].rows] == data[0].rows
+    assert [row[:len(data[0].headers)] for row in loaded[0].rows] == data[0].rows
     masked = apply_cleaning(loaded, plan)
     assert masked[0].rows[0][2] == "1.23456789012345"
     assert masked[0].rows[0][3] == ""

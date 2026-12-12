@@ -8,6 +8,7 @@ import math
 import re
 from bisect import bisect_left
 from dataclasses import dataclass, field, replace
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 
 from .cleaning import CleaningPlan
@@ -15,7 +16,8 @@ from .core import Measurement
 from .field_coverage import FieldRange, reaches_extrapolation_limit
 
 _NAME = re.compile(
-    r"^(?P<t>\d+(?:\.\d+)?)K_(?P<a>[np]?\d+(?:\.\d+)?)T?[_-]"
+    r"^(?P<t>\d+(?:\.\d+)?)K_(?:(?P<heater>\d{4})_)?"
+    r"(?P<a>[np]?\d+(?:\.\d+)?)T?[_-]"
     r"(?P<b>[np]?\d+(?:\.\d+)?)T?(?:_(?P<drive>\d+(?:\.\d+)?mA))?$",
     re.I,
 )
@@ -71,6 +73,17 @@ def thermal_folder_files(folder):
     )
 
 
+def _sweep_key(m):
+    return (
+        m["prefix"],
+        float(m["t"]),
+        m["heater"],
+        m["a"],
+        m["b"],
+        float(m["drive"][:-2]) if m["drive"] else None,
+    )
+
+
 def selected_thermal_files(paths):
     selected = [Path(p) for p in paths if thermal_name(p)]
     if not selected:
@@ -78,26 +91,18 @@ def selected_thermal_files(paths):
             f"所选文件中未识别到热学扫场：{Path(paths[0]).name}。请选择主文件或 raw data。"
         )
 
-    def key(path):
-        m = thermal_name(path)
-        return (
-            m["prefix"],
-            float(m["t"]),
-            m["a"],
-            m["b"],
-            float(m["drive"][:-2]) if m["drive"] else None,
-        )
-
     result = list(dict.fromkeys(selected))
     for folder in dict.fromkeys(p.parent for p in selected):
         roles = {}
         for p in selected:
             if p.parent == folder:
-                roles.setdefault(key(p), set()).add(thermal_name(p)["raw"])
+                name = thermal_name(p)
+                roles.setdefault(_sweep_key(name), set()).add(name["raw"])
         missing = {k: not next(iter(v)) for k, v in roles.items() if len(v) == 1}
         if missing:
             for p in discover_thermal(folder):
-                if key(p) in missing and thermal_name(p)["raw"] == missing[key(p)]:
+                name = thermal_name(p)
+                if name["raw"] == missing.get(_sweep_key(name)):
                     result.append(p)
     return result
 
@@ -149,7 +154,37 @@ def read_thermal(path):
     headers[headers.index("PPMS T" if match["raw"] else "Temperatu")] = (
         "Temperature (K)"
     )
-    return Measurement(path, headers, rows, encoding, float(match["t"]))
+    # A standalone main scan has its own mean. Pairing pools the original rows
+    # across directions and gives the background file the same sample temperature.
+    temperature = None if match["heater"] else float(match["t"])
+    item = Measurement(path, headers, rows, encoding, temperature)
+    if match["heater"] and not match["raw"]:
+        item.temperature = _sample_temperature([item])
+    return item
+
+
+def _sample_temperature(mains):
+    """Pool paired readings from all main scans, rounding only the final mean."""
+    total, count = Decimal(0), 0
+    for item in mains:
+        names = [h.casefold() for h in item.headers]
+        if names.count("hot") != 1 or names.count("cold") != 1:
+            raise ValueError(
+                f"{item.path.name}：需要唯一的 Hot 和 Cold 列计算样品温度。"
+            )
+        hot, cold = names.index("hot"), names.index("cold")
+        before = count
+        for row in item.rows:
+            try:
+                h, c = Decimal(row[hot]), Decimal(row[cold])
+            except InvalidOperation:
+                continue
+            if h.is_finite() and c.is_finite():
+                total += h + c
+                count += 1
+        if count == before:
+            raise ValueError(f"{item.path.name}：没有成对有效的 Hot 和 Cold 温度读数。")
+    return float((total / (2 * count)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
 
 
 @dataclass(frozen=True)
@@ -180,36 +215,46 @@ def pair_thermal(data):
         m = thermal_name(item.path)
         if m is None:
             raise ValueError(f"{item.path.name}：文件名不符合热学格式。")
-        key = (
-            item.path.resolve().parent,
-            m["prefix"],
-            float(m["t"]),
-            m["a"],
-            m["b"],
-            float(m["drive"][:-2]) if m["drive"] else None,
-        )
+        key = (item.path.resolve().parent, *_sweep_key(m))
         role = "raw" if m["raw"] else "main"
         if role in groups.setdefault(key, {}):
             raise ValueError(f"{item.path.name}：同一扫场存在重复 {role} 文件。")
         groups[key][role] = i
-    result = []
-    for (folder, prefix, temp, a, b, drive), group in groups.items():
+    runs = {}
+    for (folder, prefix, temp, heater, a, b, drive), group in groups.items():
         if set(group) != {"main", "raw"}:
+            tag = f"{heater}_" if heater else ""
             raise ValueError(
-                f"{temp:g}K_{a}_{b}：需要同时选择无后缀文件与 raw data 文件。"
+                f"{temp:g}K_{tag}{a}_{b}：需要同时选择无后缀文件与 raw data 文件。"
             )
-        result.append(
-            ThermalPair(
-                group["main"],
-                group["raw"],
-                temp,
-                float(a.replace("n", "-")),
-                float(b.replace("n", "-")),
-                drive,
-                (folder, prefix[:-1]),  # Exclude the separator before temperature.
+        sample = (folder, prefix[:-1])  # Exclude the separator before temperature.
+        runs.setdefault((sample, temp, heater), []).append((group, a, b, drive))
+
+    _check_samples(sample for sample, _, _ in runs)
+    result, seen = [], {}
+    for (sample, temp, heater), sweeps in runs.items():
+        if heater:
+            temp = _sample_temperature(data[g["main"]] for g, *_ in sweeps)
+        # Cleaning and per-temperature settings use the same numeric key.
+        first = data[sweeps[0][0]["main"]].path.name
+        if temp in seen:
+            raise ValueError(
+                f"{seen[temp]} 与 {first} 的样品温度重合（{temp:g} K），请分批导入。"
             )
-        )
-    _check_samples(pair.sample for pair in result)
+        seen[temp] = first
+        for group, a, b, drive in sweeps:
+            data[group["main"]].temperature = data[group["raw"]].temperature = temp
+            result.append(
+                ThermalPair(
+                    group["main"],
+                    group["raw"],
+                    temp,
+                    float(a.replace("n", "-")),
+                    float(b.replace("n", "-")),
+                    drive,
+                    sample,
+                )
+            )
     return sorted(result, key=lambda p: (p.temperature, p.start_t, p.main))
 
 

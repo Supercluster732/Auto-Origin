@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "auto-origin"
-version = "1.0.5"
+version = "1.0.6"
 description = "Origin automation for magnetic MH/MT and electrical Hall/MR/anomalous Hall data"
 readme = "README.md"
 license = { text = "Internal research tool" }
@@ -24,6 +24,11 @@ exclude = [
     "/.ruff_cache",
     "/artifacts",
     "/testdata",
+    "/examples",
+    "/demo",
+    "*.dat",
+    "*.opju",
+    "*.log",
     "/build",
     "/dist",
     "/release",

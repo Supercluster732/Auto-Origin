@@ -66,10 +66,19 @@ def field_column(item: Measurement) -> int:
     return matches[0]
 
 
+def read_electrical_dat(path: Path) -> Measurement:
+    return read_dat(
+        path,
+        required={"Temperature (K)"},
+        allow_plain=True,
+        skip_short_timestamp_rows=True,
+    )
+
+
 def load_electrical(paths: list[Path]) -> list[Measurement]:
     result = []
     for path in dict.fromkeys(Path(p).resolve() for p in paths):
-        item = read_dat(path, required={"Temperature (K)"}, allow_plain=True)
+        item = read_electrical_dat(path)
         if len(set(item.headers)) != len(item.headers):
             raise ValueError(f"{path.name}：存在重复列名。")
         field_column(item)
