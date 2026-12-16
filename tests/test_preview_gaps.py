@@ -8,7 +8,7 @@ from auto_origin.hall_gui import HallDialog
 from auto_origin.thermal_gui import ThermalPreviewDialog
 
 
-@pytest.mark.parametrize("kind", ["S", "N", "κ", "Hall", "MR"])
+@pytest.mark.parametrize("kind", ["S", "N", "K", "K1", "Hall", "MR"])
 def test_preview_breaks_line_at_missing_sample(kind):
     canvas = Mock()
     canvas.winfo_width.return_value = 760
@@ -28,10 +28,12 @@ def test_preview_breaks_line_at_missing_sample(kind):
         dialog.current = 0
         draw = HallDialog.draw
     else:
-        xi, yi = {"S": (25, 29), "N": (25, 30), "κ": (0, 9)}[kind]
+        xi, yi = {"S": (25, 29), "N": (25, 30), "K": (0, 9), "K1": (0, 9)}[kind]
         cols[xi], cols[yi] = [-10000, 0, 10000], [-2, math.nan, -2]
         view.get.return_value = "最终结果"
-        dialog.preview_data = SimpleNamespace(stages={kind: cols})
+        dialog.preview_data = SimpleNamespace(
+            stages={"κ" if kind == "K" else kind: cols}
+        )
         dialog.kind = Mock()
         dialog.kind.get.return_value = kind
         dialog.navigation = Mock()

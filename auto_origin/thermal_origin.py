@@ -36,7 +36,9 @@ class ThermalResult:
 
 
 def temperature_label(item):
-    return format(item.temperature, ".1f" if thermal_name(item.path).get("heater") else "g")
+    return format(
+        item.temperature, ".1f" if thermal_name(item.path).get("heater") else "g"
+    )
 
 
 def origin_smoother(sheet):
@@ -67,13 +69,16 @@ def origin_smoother(sheet):
 def write_stages(book, curve, settings, data, backgrounds_by_main):
     sheets = {}
     for kind, columns in curve.stages.items():
-        sheet = book[0] if not sheets else book.add_sheet(kind)
-        sheet.name = kind
+        title = "K" if kind == "κ" else kind
+        sheet = book[0] if not sheets else book.add_sheet(title)
+        sheet.name = title
         sheet.cols = len(columns)
         sheet.from_dict(dict(enumerate(columns)))
-        if kind in ("S", "N"):
-            stage = "Loess" if settings.span else "unsmoothed"
+        if kind in ("S", "N", "N1"):
+            spans = settings.smoothing_spans
             signal = "dV" if kind == "S" else "dN"
+            dt_stage = "Loess" if spans["dT"] else "unsmoothed"
+            signal_stage = "Loess" if spans[signal + " mean"] else "unsmoothed"
             labels = [
                 "Field up",
                 "dT up - background",
@@ -82,13 +87,13 @@ def write_stages(book, curve, settings, data, backgrounds_by_main):
                 "dT down - background",
                 f"{signal} mean down - background",
                 "Field up",
-                f"dT {stage} up",
+                f"dT {dt_stage} up",
                 "Field up",
-                f"{signal} {stage} up",
+                f"{signal} {signal_stage} up",
                 "Field down",
-                f"dT {stage} down",
+                f"dT {dt_stage} down",
                 "Field down",
-                f"{signal} {stage} down",
+                f"{signal} {signal_stage} down",
                 "Field",
                 "dT interpolated up",
                 "Field",
@@ -97,38 +102,62 @@ def write_stages(book, curve, settings, data, backgrounds_by_main):
                 "dT interpolated down",
                 "Field",
                 f"{signal} interpolated down",
-                "Mean dT",
-                f"Mean {signal}",
-                "Ratio",
-                "Field",
-                "Ratio",
-                "Field reversed",
-                "Ratio reversed",
-                "Seebeck" if kind == "S" else "N odd",
             ]
-            if kind == "N":
-                labels.append("Nernst")
-            xcols = {0, 3, 6, 8, 10, 12, 14, 16, 18, 20, 25, 27}
+            xcols = {0, 3, 6, 8, 10, 12, 14, 16, 18, 20}
+            if kind == "N1":
+                labels += [
+                    "Field",
+                    "dN/dT up",
+                    "dN/dT down",
+                    "Field reversed",
+                    "dN/dT reversed up",
+                    "dN/dT reversed down",
+                    "Field",
+                    "N1 up",
+                    "N1 down",
+                ]
+                xcols.update((22, 25, 28))
+                scale = f"{settings.length_mm:.17g}/{settings.nernst_spacing_mm:.17g}"
+                formulas = {
+                    23: "iif(col(P)>0,col(R)/col(P),NANUM)",
+                    24: "iif(col(T)>0,col(V)/col(T),NANUM)",
+                    29: f"(col(X)-col(AA))/2*{scale}",
+                    30: f"(col(Y)-col(AB))/2*{scale}",
+                }
+            else:
+                labels += [
+                    "Mean dT",
+                    f"Mean {signal}",
+                    "Ratio",
+                    "Field",
+                    "Ratio",
+                    "Field reversed",
+                    "Ratio reversed",
+                    "Seebeck" if kind == "S" else "N odd",
+                ]
+                xcols.update((25, 27))
+                factor = settings.seebeck_factor if kind == "S" else 1
+                formulas = {
+                    22: "(col(P)+col(T))/2",
+                    23: "(col(R)+col(V))/2",
+                    24: f"iif(col(W)>0,{factor:.17g}*col(X)/col(W),NANUM)",
+                    29: "(col(AA)" + ("+" if kind == "S" else "-") + "col(AC))/2",
+                }
+                if kind == "N":
+                    labels.append("Nernst")
+                    formulas[30] = (
+                        f"col(AD)*{settings.length_mm:.17g}/{settings.nernst_spacing_mm:.17g}"
+                    )
             units = [
                 "Oe"
                 if c in xcols
                 else "K"
                 if c in (1, 4, 7, 11, 15, 19, 22)
                 else "uV"
-                if c in (2, 5, 9, 13, 17, 21, 23)
+                if c in (2, 5, 9, 13, 17, 21) or (c == 23 and kind != "N1")
                 else "uV/K"
                 for c in range(len(columns))
             ]
-            formulas = {
-                22: "(col(P)+col(T))/2",
-                23: "(col(R)+col(V))/2",
-                24: f"iif(col(W)>0,{settings.seebeck_factor if kind == 'S' else 1:.17g}*col(X)/col(W),NANUM)",
-                29: "(col(AA)" + ("+" if kind == "S" else "-") + "col(AC))/2",
-            }
-            if kind == "N":
-                formulas[30] = (
-                    f"col(AD)*{settings.length_mm:.17g}/{settings.nernst_spacing_mm:.17g}"
-                )
             sheet.set_label(0, str(data[curve.sources[0]].path), "C")
             sheet.set_label(3, str(data[curve.sources[1]].path), "C")
             for source, offset in zip(curve.sources, (0, 3)):
@@ -152,8 +181,10 @@ def write_stages(book, curve, settings, data, backgrounds_by_main):
                 "Even dT",
                 "A dT / L",
                 "Power (original up sweep)",
-                "Kappa",
+                "K1" if kind == "K1" else "K",
             ]
+            if kind == "κ":
+                labels[3:7] = ["Up dT", "Field", "Down dT", "Mean sweep dT"]
             xcols = {0, 2, 4}
             units = ["Oe", "K", "Oe", "K", "Oe", "K", "K", "K m", "W", "W/(m K)"]
             formulas = {
@@ -233,7 +264,10 @@ def import_thermal(data, job, progress=None):
         "按 Current 首个非零行扣背景，线性对齐磁场并计算 "
         + " / ".join(job.settings.quantities)
     )
-    needs_smoother = any(s.span for s in (job.settings, *job.per_temperature.values()))
+    needs_smoother = any(
+        any(s.smoothing_spans.values())
+        for s in (job.settings, *job.per_temperature.values())
+    )
     if needs_smoother:
         attach_origin(op)
         scratch = op.new_book("w", lname="Thermal calculation temporary")
@@ -305,69 +339,88 @@ def import_thermal(data, job, progress=None):
         quantities = {
             "S": ("seebeck", "uV/K"),
             "N": ("nernst", "uV/K"),
+            "N1": ("nernst_up", "uV/K"),
             "κ": ("kappa", "W/(m K)"),
+            "K1": ("kappa_even_dt", "W/(m K)"),
         }
         for i, kind in enumerate(job.settings.quantities):
+            title = "K" if kind == "κ" else kind
             quantity, unit = quantities[kind]
-            hs = hbook[0] if i == 0 else hbook.add_sheet(kind)
-            hs.name = kind
-            hs.cols = 2 * len(result.curves)
+            hs = hbook[0] if i == 0 else hbook.add_sheet(title)
+            hs.name = title
+            branches = (
+                (("nernst_up", " ↑"), ("nernst_down", " ↓"))
+                if kind == "N1"
+                else ((quantity, ""),)
+            )
+            stride = 1 + len(branches)
+            hs.cols = stride * len(result.curves)
             entries = []
             for j, curve in enumerate(result.curves):
-                temperature = labels[curve.temperature]
-                hs.from_list(j * 2, curve.field_t, lname="B", units="T", axis="X")
-                hs.from_list(
-                    j * 2 + 1,
-                    getattr(curve, quantity),
-                    lname=temperature,
-                    units=unit,
-                    axis="Y",
-                )
-                entries.append((hs, j * 2, j * 2 + 1, temperature))
+                xcol = j * stride
+                hs.from_list(xcol, curve.field_t, lname="B", units="T", axis="X")
                 support = curve.field_support[kind]
                 outside = support.count_outside(curve.field_t)
-                hs.set_label(
-                    j * 2 + 1, support.comment(outside, len(curve.field_t)), "Field coverage"
-                )
-                hs.set_label(j * 2 + 1, temperature, "C")
+                for offset, (attr, suffix) in enumerate(branches, 1):
+                    col = xcol + offset
+                    label = labels[curve.temperature] + suffix
+                    hs.from_list(
+                        col, getattr(curve, attr), lname=label, units=unit, axis="Y"
+                    )
+                    entries.append((hs, xcol, col, label))
+                    hs.set_label(
+                        col,
+                        support.comment(outside, len(curve.field_t)),
+                        "Field coverage",
+                    )
+                    hs.set_label(col, label, "C")
             graphs.append(
                 make_graph(
                     op,
-                    f"HScan {kind}",
+                    f"HScan {title}",
                     entries,
                     "B (T)",
-                    f"{kind} ({unit})",
+                    f"{title} ({unit})",
                 )
             )
-            ts = tbook[0] if i == 0 else tbook.add_sheet(kind)
-            ts.name = kind
-            temps, values = temperature_scan(
-                result.curves, job.settings.tscan_fields, quantity
-            )
-            ts.cols = len(values) + 1
+            ts = tbook[0] if i == 0 else tbook.add_sheet(title)
+            ts.name = title
+            fields = job.settings.tscan_fields
+            scans = []
+            for attr, suffix in branches:
+                temps, values = temperature_scan(result.curves, fields, attr)
+                scans.append((suffix, values))
+            series = [
+                (b, f"{b:g} T{suffix}", values[b])
+                for b in dict.fromkeys(fields)
+                for suffix, values in scans
+            ]
+            ts.cols = len(series) + 1
             ts.from_list(0, temps, lname="Temperature", units="K", axis="X")
             entries = []
             ordered_curves = sorted(result.curves, key=lambda c: c.temperature)
-            for j, (b, y) in enumerate(values.items(), 1):
-                ts.from_list(j, y, lname=f"{b:g} T", units=unit, axis="Y")
+            for j, (b, label, y) in enumerate(series, 1):
+                ts.from_list(j, y, lname=label, units=unit, axis="Y")
                 affected = [
                     f"{c.temperature:g} K"
                     for c, value in zip(ordered_curves, y)
                     if math.isfinite(value) and tscan_uses_extrapolation(c, b, kind)
                 ]
                 if affected:
-                    ts.set_label(j, "使用外推的温度点：" + "、".join(affected), "Field coverage")
-                ts.set_label(j, f"{b:g} T", "C")
+                    ts.set_label(
+                        j, "使用外推的温度点：" + "、".join(affected), "Field coverage"
+                    )
+                ts.set_label(j, label, "C")
                 if any(math.isfinite(v) for v in y):
-                    entries.append((ts, 0, j, f"{b:g} T"))
+                    entries.append((ts, 0, j, label))
             if entries:
                 graphs.append(
                     make_graph(
                         op,
-                        f"TScan {kind}",
+                        f"TScan {title}",
                         entries,
                         "Temperature (K)",
-                        f"{kind} ({unit})",
+                        f"{title} ({unit})",
                         True,
                     )
                 )
@@ -383,7 +436,11 @@ def import_thermal(data, job, progress=None):
                 ensure_ascii=False,
             ),
         ),
-        ("Background rule", "raw data: first Current != 0 row; dT/dV/dN"),
+        (
+            "Background rule",
+            "raw data: first Current != 0 row; "
+            + "/".join(job.settings.background_columns),
+        ),
         ("Power", "Original main-file up-sweep Power; no background subtraction"),
         ("Skipped", "\n".join(result.skipped)),
         (

@@ -1,5 +1,6 @@
 """Thermal geometry, per-temperature smoothing/interpolation and curve previews."""
 
+import math
 import tkinter as tk
 from dataclasses import replace
 from tkinter import ttk
@@ -22,11 +23,17 @@ class ThermalPanel:
         selector.grid(row=0, column=0, columnspan=3, sticky="w", padx=8, pady=(0, 8))
         ttk.Label(selector, text="处理项目").pack(side="left")
         self.quantities = {}
-        for kind, label in (("S", "塞贝克 S"), ("N", "能斯特 N"), ("κ", "热导率 κ")):
-            enabled = tk.BooleanVar(value=True)
-            ttk.Checkbutton(selector, text=label, variable=enabled, command=self.show_parameters).pack(
-                side="left", padx=8
-            )
+        for kind, label, default in (
+            ("S", "塞贝克 S", True),
+            ("N", "能斯特 N", True),
+            ("N1", "双线能斯特 N1", False),
+            ("K", "热导率 K", True),
+            ("K1", "偶对称热导率 K1", False),
+        ):
+            enabled = tk.BooleanVar(value=default)
+            ttk.Checkbutton(
+                selector, text=label, variable=enabled, command=self.show_parameters
+            ).pack(side="left", padx=8)
             self.quantities[kind] = enabled
         self.values = {}
         self.parameter_widgets = {}
@@ -63,7 +70,7 @@ class ThermalPanel:
         )
         ttk.Label(
             self.frame,
-            text="背景：每次扫场 raw data 的 Current 首个非零行 dT / dV / dN。\n每文件一个 book；每温度计算 book 包含所选项目。κ 采用上扫主文件的 Power 列。False 仅标记 Origin book，原文件保留。\n尺寸为模板默认值，请按样品修改；Nernst 单位 μV/K，未除以磁场。",
+            text="背景：每次扫场 raw data 的 Current 首个非零行 dT / dV / dN。\nK 取同场升降扫温差平均，K1 再取正负场温差平均。两者均使用上扫 Power。False 仅标记 Origin book，原文件保留。\n尺寸为模板默认值，请按样品修改；单线 N 为 μV/K，双线 N1 上、下扫分别计算 dN/dT 后取反对称分量并乘 L/横向间距，单位 μV/K。",
             wraplength=850,
         ).grid(row=7, column=0, columnspan=3, sticky="w", padx=8, pady=8)
         self.spacing = tk.StringVar()
@@ -78,23 +85,36 @@ class ThermalPanel:
             caption.grid(row=8, column=i, sticky="w", padx=8)
             entry = ttk.Entry(self.frame, textvariable=var, width=24)
             entry.grid(row=9, column=i, sticky="w", padx=8)
-            self.parameter_widgets["spacing" if var is self.spacing else "s_factor"] = (caption, entry)
+            self.parameter_widgets["spacing" if var is self.spacing else "s_factor"] = (
+                caption,
+                entry,
+            )
         self.spacing.trace_add("write", self.show_parameters)
         self.show_parameters()
         style_card(self.frame)
 
+    def needs_nernst(self):
+        return self.quantities["N"].get() or self.quantities["N1"].get()
+
+    def needs_kappa(self):
+        return self.quantities["K"].get() or self.quantities["K1"].get()
+
     def required_dimensions(self):
-        if self.quantities["κ"].get():
+        if self.needs_kappa():
             return set(self.values)
-        if self.quantities["N"].get():
-            return {"length_mm"} if self.spacing.get().strip() else {"length_mm", "width_mm"}
+        if self.needs_nernst():
+            return (
+                {"length_mm"}
+                if self.spacing.get().strip()
+                else {"length_mm", "width_mm"}
+            )
         return set()
 
     def show_parameters(self, *_):
         visible = self.required_dimensions()
         if self.quantities["S"].get():
             visible.add("s_factor")
-        if self.quantities["N"].get():
+        if self.needs_nernst():
             visible.add("spacing")
         for name, widgets in self.parameter_widgets.items():
             for widget in widgets:
@@ -102,7 +122,9 @@ class ThermalPanel:
 
     def reset(self):
         self.per_temperature = {}
-        self.info.set("未剔除坏点；默认不平滑（span=0），自动实测对称范围 / 50 Oe 间隔")
+        self.info.set(
+            "未剔除坏点；默认 dT span=0.1，dV / dN 关闭（0），自动实测对称范围 / 50 Oe 间隔"
+        )
 
     def job(self):
         fields = tuple(
@@ -112,10 +134,12 @@ class ThermalPanel:
                 if v.strip()
             )
         )
-        quantities = tuple(k for k, v in self.quantities.items() if v.get())
+        quantities = tuple(
+            "κ" if k == "K" else k for k, v in self.quantities.items() if v.get()
+        )
         if not quantities:
-            raise ValueError("请至少选择一项热学处理项目（S、N、κ）。")
-        spacing = self.spacing.get().strip() if "N" in quantities else ""
+            raise ValueError("请至少选择一项热学处理项目（S、N、N1、K、K1）。")
+        spacing = self.spacing.get().strip() if self.needs_nernst() else ""
         required = self.required_dimensions()
         settings = ThermalSettings(
             quantities=quantities,
@@ -125,6 +149,9 @@ class ThermalPanel:
             if "S" in quantities
             else ThermalSettings.seebeck_factor,
             transverse_spacing_mm=float(spacing) if spacing else None,
+            span_dt=0.1,
+            span_dv=0,
+            span_dn=0,
         )
         settings.validate()
         configs = {
@@ -218,33 +245,46 @@ class ThermalPreviewDialog:
             frame, text="当前温度参数（起止场留空：自动实测对称范围）", padding=8
         )
         params.pack(fill="x", pady=10)
+        span_fields = [("span_dt", "dT Loess span (0=关闭，0–1)")]
+        if "S" in job.settings.quantities:
+            span_fields.append(("span_dv", "dV Loess span (0=关闭，0–1)"))
+        if "N" in job.settings.quantities or "N1" in job.settings.quantities:
+            span_fields.append(("span_dn", "dN Loess span (0=关闭，0–1)"))
+        grid_fields = (
+            ("start_t", "插值起点 (T)"),
+            ("end_t", "插值终点 (T)"),
+            ("points", "插值点数"),
+            ("step_oe", "自动网格间隔 (Oe)"),
+        )
         self.variables = {}
-        for i, (key, label) in enumerate(
-            (
-                ("span", "Loess span (0=不平滑)"),
-                ("start_t", "插值起点 (T)"),
-                ("end_t", "插值终点 (T)"),
-                ("points", "插值点数"),
-                ("step_oe", "自动网格间隔 (Oe)"),
-            )
-        ):
-            var = tk.StringVar()
-            self.variables[key] = var
-            ttk.Label(params, text=label).grid(
-                row=i // 3 * 2, column=i % 3, sticky="w", padx=8
-            )
-            ttk.Entry(params, textvariable=var, width=22).grid(
-                row=i // 3 * 2 + 1, column=i % 3, sticky="w", padx=8, pady=5
-            )
+        for row_group, field_group in enumerate((span_fields, grid_fields)):
+            for col, (key, label) in enumerate(field_group):
+                var = tk.StringVar()
+                self.variables[key] = var
+                ttk.Label(params, text=label).grid(
+                    row=row_group * 2, column=col, sticky="w", padx=8
+                )
+                ttk.Entry(params, textvariable=var, width=20).grid(
+                    row=row_group * 2 + 1, column=col, sticky="w", padx=8, pady=5
+                )
+        next_row = 4
+        column_span = max(len(span_fields), len(grid_fields))
         self.extrapolate = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             params,
             text=f"允许选定处理场区内的线性外推（每侧小于 {EXTRAPOLATION_LIMIT_OE} Oe）",
             variable=self.extrapolate,
-        ).grid(row=4, column=0, columnspan=3, sticky="w", padx=8)
+        ).grid(row=next_row, column=0, columnspan=column_span, sticky="w", padx=8)
         ttk.Button(
             params, text="当前平滑 / 插值参数应用全部温度", command=self.apply_all
-        ).grid(row=5, column=0, columnspan=3, sticky="w", padx=8, pady=6)
+        ).grid(
+            row=next_row + 1,
+            column=0,
+            columnspan=column_span,
+            sticky="w",
+            padx=8,
+            pady=6,
+        )
         actions = ttk.Frame(frame)
         actions.pack(fill="x")
         self.preview_button = ttk.Button(
@@ -253,30 +293,24 @@ class ThermalPreviewDialog:
         self.preview_button.pack(side="left")
         self.save_button = ttk.Button(actions, text="保存参数并返回", command=self.save)
         self.save_button.pack(side="right")
-        self.kind = tk.StringVar(value=job.settings.quantities[0])
+        kinds = tuple("K" if k == "κ" else k for k in job.settings.quantities)
+        self.kind = tk.StringVar(value=kinds[0])
         self.view = tk.StringVar(value="最终结果")
-        for variable, values in (
-            (self.kind, job.settings.quantities),
-            (
-                self.view,
-                [
-                    "原始 / 平滑 dT",
-                    "原始 / 平滑 电压",
-                    "插值 dT",
-                    "插值 电压",
-                    "最终结果",
-                ],
-            ),
-        ):
-            box = ttk.Combobox(
-                actions,
-                textvariable=variable,
-                values=values,
-                state="readonly",
-                width=20,
-            )
-            box.pack(side="left", padx=5)
-            box.bind("<<ComboboxSelected>>", lambda *_: self.reset_plot())
+        kind_box = ttk.Combobox(
+            actions,
+            textvariable=self.kind,
+            values=kinds,
+            state="readonly",
+            width=20,
+        )
+        kind_box.pack(side="left", padx=5)
+        self.view_box = ttk.Combobox(
+            actions, textvariable=self.view, state="readonly", width=20
+        )
+        self.view_box.pack(side="left", padx=5)
+        self.update_views()
+        kind_box.bind("<<ComboboxSelected>>", lambda *_: self.update_views())
+        self.view_box.bind("<<ComboboxSelected>>", lambda *_: self.reset_plot())
         toolbar = ttk.Frame(frame)
         toolbar.pack(fill="x", pady=6)
         self.navigation_mode = tk.StringVar(value="框选放大")
@@ -302,6 +336,22 @@ class ThermalPreviewDialog:
         )
         self.load_current()
 
+    def update_views(self):
+        views = [
+            "原始 / 平滑 dT",
+            "原始 / 平滑 电压",
+            "插值 dT",
+            "插值 电压",
+            "最终结果",
+        ]
+        if self.kind.get() in ("K", "K1"):
+            views = ["插值 dT", "最终结果"]
+        self.view_box.configure(values=views)
+        if self.view.get() not in views:
+            self.view.set("最终结果")
+        if hasattr(self, "canvas"):
+            self.reset_plot()
+
     def load_current(self):
         config = self.configs[self.temperatures[self.current]]
         for key, var in self.variables.items():
@@ -311,18 +361,24 @@ class ThermalPreviewDialog:
         self.reset_plot()
 
     def remember(self):
-        values = {
-            key: (
-                None
-                if key in ("start_t", "end_t") and not var.get().strip()
-                else int(var.get())
-                if key == "points"
-                else float(var.get())
-            )
-            for key, var in self.variables.items()
-        }
+        values = {}
+        for key, var in self.variables.items():
+            text = var.get().strip()
+            if key in ("start_t", "end_t") and not text:
+                values[key] = None
+            elif key == "points":
+                values[key] = int(text)
+            else:
+                value = float(text)
+                if key in ("span_dt", "span_dv", "span_dn") and (
+                    not math.isfinite(value) or not 0 <= value <= 1
+                ):
+                    raise ValueError("Loess span 必须在 0–1 之间；0 表示关闭。")
+                values[key] = value
         config = replace(
-            self.job.settings, **values, extrapolate=self.extrapolate.get()
+            self.configs[self.temperatures[self.current]],
+            **values,
+            extrapolate=self.extrapolate.get(),
         )
         config.validate()
         self.configs[self.temperatures[self.current]] = config
@@ -449,38 +505,59 @@ class ThermalPreviewDialog:
         result = self.preview_data
         kind = self.kind.get()
         view = self.view.get()
-        cols = result.stages[kind]
         curves = []
-        if kind == "κ":
-            specs = (
-                [(0, 9, "κ", "#2563eb")]
-                if view == "最终结果"
-                else [(0, 1, "插值平均 dT", "#2563eb"), (4, 5, "反向 dT", "#dc563c")]
-            )
-        elif view == "最终结果":
-            specs = [(25, 29 if kind == "S" else 30, kind, "#2563eb")]
-        elif view == "插值 dT":
-            specs = [(14, 15, "dT 上扫", "#2563eb"), (18, 19, "dT 下扫", "#dc563c")]
-        elif view == "插值 电压":
-            specs = [(16, 17, "电压 上扫", "#2563eb"), (20, 21, "电压 下扫", "#dc563c")]
-        elif view == "原始 / 平滑 dT":
-            specs = [
-                (0, 1, "原始上扫", "#adc3df"),
-                (3, 4, "原始下扫", "#e9c0b5"),
-                (6, 7, "插值输入（上扫）", "#2563eb"),
-                (10, 11, "插值输入（下扫）", "#dc563c"),
-            ]
+        if kind == "N1" and view == "最终结果":
+            for ys, label, color in (
+                (result.nernst_up, "N1 上扫", "#2563eb"),
+                (result.nernst_down, "N1 下扫", "#dc563c"),
+            ):
+                runs = finite_runs(zip(result.field_t, ys))
+                if runs:
+                    curves.append((runs, label, color))
         else:
-            specs = [
-                (0, 2, "原始上扫", "#adc3df"),
-                (3, 5, "原始下扫", "#e9c0b5"),
-                (8, 9, "插值输入（上扫）", "#2563eb"),
-                (12, 13, "插值输入（下扫）", "#dc563c"),
-            ]
-        for xi, yi, label, color in specs:
-            runs = finite_runs((x / 10000, y) for x, y in zip(cols[xi], cols[yi]))
-            if runs:
-                curves.append((runs, label, color))
+            cols = result.stages["κ" if kind == "K" else kind]
+            if kind in ("K", "κ", "K1"):
+                if view == "最终结果":
+                    specs = [(0, 9, kind, "#2563eb")]
+                elif kind == "K1":
+                    specs = [
+                        (0, 3, "平均 dT(B)", "#2563eb"),
+                        (0, 5, "平均 dT(-B)", "#dc563c"),
+                        (0, 6, "偶对称 dT", "#15803d"),
+                    ]
+                else:
+                    specs = [
+                        (0, 3, "上扫 dT", "#2563eb"),
+                        (0, 5, "下扫 dT", "#dc563c"),
+                        (0, 6, "平均 dT", "#15803d"),
+                    ]
+            elif view == "最终结果":
+                specs = [(25, 29 if kind == "S" else 30, kind, "#2563eb")]
+            elif view == "插值 dT":
+                specs = [(14, 15, "dT 上扫", "#2563eb"), (18, 19, "dT 下扫", "#dc563c")]
+            elif view == "插值 电压":
+                specs = [
+                    (16, 17, "电压 上扫", "#2563eb"),
+                    (20, 21, "电压 下扫", "#dc563c"),
+                ]
+            elif view == "原始 / 平滑 dT":
+                specs = [
+                    (0, 1, "原始上扫", "#adc3df"),
+                    (3, 4, "原始下扫", "#e9c0b5"),
+                    (6, 7, "插值输入（上扫）", "#2563eb"),
+                    (10, 11, "插值输入（下扫）", "#dc563c"),
+                ]
+            else:
+                specs = [
+                    (0, 2, "原始上扫", "#adc3df"),
+                    (3, 5, "原始下扫", "#e9c0b5"),
+                    (8, 9, "插值输入（上扫）", "#2563eb"),
+                    (12, 13, "插值输入（下扫）", "#dc563c"),
+                ]
+            for xi, yi, label, color in specs:
+                runs = finite_runs((x / 10000, y) for x, y in zip(cols[xi], cols[yi]))
+                if runs:
+                    curves.append((runs, label, color))
         if not curves:
             return
         if self.plot_limits is None:

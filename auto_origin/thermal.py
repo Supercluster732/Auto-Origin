@@ -326,7 +326,9 @@ class ThermalSettings:
     width_mm: float = 2.38
     thickness_mm: float = 0.20
     step_oe: float = 50.0
-    span: float = 0.0
+    span: float | None = (
+        None  # Legacy shared span for callers without channel settings.
+    )
     start_t: float | None = None
     end_t: float | None = None
     points: int = 1601
@@ -338,11 +340,37 @@ class ThermalSettings:
 
     quantities: tuple[str, ...] = ("S", "N", "κ")
 
+    span_dt: float = 0.0
+    span_dv: float = 0.0
+    span_dn: float = 0.0
+
+    @property
+    def smoothing_spans(self):
+        spans = {"dT": self.span_dt}
+        if "S" in self.quantities:
+            spans["dV mean"] = self.span_dv
+        if self.needs_nernst:
+            spans["dN mean"] = self.span_dn
+        if self.span is not None:
+            return dict.fromkeys(spans, self.span)
+        return spans
+
+    @property
+    def needs_nernst(self):
+        return "N" in self.quantities or "N1" in self.quantities
+
+    @property
+    def needs_kappa(self):
+        return "κ" in self.quantities or "K1" in self.quantities
+
     @property
     def background_columns(self):
-        return ["dT"] + [
-            name for kind, name in (("S", "dV"), ("N", "dN")) if kind in self.quantities
-        ]
+        columns = ["dT"]
+        if "S" in self.quantities:
+            columns.append("dV")
+        if self.needs_nernst:
+            columns.append("dN")
+        return columns
 
     @property
     def nernst_spacing_mm(self):
@@ -353,26 +381,29 @@ class ThermalSettings:
         )
 
     def validate(self):
-        if not self.quantities or set(self.quantities) - {"S", "N", "κ"}:
-            raise ValueError("请至少选择一项热学处理项目（S、N、κ）。")
+        if not self.quantities or set(self.quantities) - {"S", "N", "N1", "κ", "K1"}:
+            raise ValueError("请至少选择一项热学处理项目（S、N、N1、K、K1）。")
         if "S" in self.quantities and (
             not math.isfinite(self.seebeck_factor) or self.seebeck_factor == 0
         ):
             raise ValueError("塞贝克有符号系数必须为非零有限数。")
-        if "N" in self.quantities and (
+        if self.needs_nernst and (
             not math.isfinite(self.nernst_spacing_mm) or self.nernst_spacing_mm <= 0
         ):
             raise ValueError("横向电压触点间距必须为有限正数。")
         dimensions = ["step_oe"]
-        if "κ" in self.quantities or "N" in self.quantities:
+        if self.needs_kappa or self.needs_nernst:
             dimensions.append("length_mm")
-        if "κ" in self.quantities:
+        if self.needs_kappa:
             dimensions.extend(("width_mm", "thickness_mm"))
         for name in dimensions:
             if not math.isfinite(getattr(self, name)) or getattr(self, name) <= 0:
                 raise ValueError(f"{name} 必须为有限正数。")
-        if not math.isfinite(self.span) or not 0 <= self.span <= 1:
-            raise ValueError("Loess span 必须在 0–1 之间；0 表示不平滑。")
+        for channel, span in self.smoothing_spans.items():
+            if not math.isfinite(span) or not 0 <= span <= 1:
+                raise ValueError(
+                    f"{channel} Loess span 必须在 0–1 之间；0 表示不平滑。"
+                )
         if type(self.points) is not int or not 3 <= self.points <= 100001:
             raise ValueError("插值点数必须为 3–100001 的整数。")
         if (self.start_t is None) != (self.end_t is None):
@@ -404,6 +435,9 @@ class ThermalCurve:
     stages: dict[str, list[list[float]]] = field(default_factory=dict)
     sample: tuple[Path, str] | None = None
     field_support: dict[str, FieldRange] = field(default_factory=dict)
+    nernst_up: list[float] = field(default_factory=list)
+    nernst_down: list[float] = field(default_factory=list)
+    kappa_even_dt: list[float] = field(default_factory=list)
 
 
 @dataclass
@@ -423,7 +457,9 @@ def _column(item, name):
         try:
             value = float(text) if text else math.nan
         except ValueError as exc:
-            raise ValueError(f"{item.path.name} 的 {name} 第 {row_number} 行含非数值。") from exc
+            raise ValueError(
+                f"{item.path.name} 的 {name} 第 {row_number} 行含非数值。"
+            ) from exc
         if math.isinf(value):
             raise ValueError(f"{item.path.name} 的 {name} 第 {row_number} 行含无穷值。")
         values.append(value)
@@ -499,16 +535,29 @@ def thermal_formulas(dt, dv, dn, power, settings):
         (a - b) / 2 * settings.length_mm / settings.nernst_spacing_mm
         for a, b in zip(n, reversed(n))
     ]
-    if "κ" not in settings.quantities:
-        return seebeck, nernst, []
-    even_dt = [(a + b) / 2 for a, b in zip(dt, reversed(dt))]
-    kappa = [
-        divide(
-            p * settings.length_mm * 1000, settings.width_mm * settings.thickness_mm * t
-        )
-        for p, t in zip(power, even_dt)
-    ]
+    kappa = _conductivity(dt, power, settings) if "κ" in settings.quantities else []
     return seebeck, nernst, kappa
+
+
+def _conductivity(dt, power, settings):
+    scale = settings.length_mm * 1000 / (settings.width_mm * settings.thickness_mm)
+    return [
+        p * scale / t if math.isfinite(p) and math.isfinite(t) and t > 0 else math.nan
+        for p, t in zip(power, dt)
+    ]
+
+
+def _nernst_branch(branch, settings):
+    """Normalize at each field before extracting this sweep's odd component."""
+    ratio = [
+        v / t if math.isfinite(v) and math.isfinite(t) and t > 0 else math.nan
+        for v, t in zip(branch["dN mean"], branch["dT"])
+    ]
+    odd = [
+        (a - b) / 2 * settings.length_mm / settings.nernst_spacing_mm
+        for a, b in zip(ratio, reversed(ratio))
+    ]
+    return ratio, odd
 
 
 def process_thermal(
@@ -540,7 +589,8 @@ def process_thermal(
             quantities=settings.quantities,
         )
         config.validate()
-        if config.span and smoother is None:
+        spans = config.smoothing_spans
+        if any(spans.values()) and smoother is None:
             raise ValueError(
                 "启用 Loess 时需要 Origin 平滑器；纯数值处理请设置 span=0。"
             )
@@ -591,9 +641,9 @@ def process_thermal(
             offsets = {"dT": bg["dT"]}
             if "S" in config.quantities:
                 offsets["dV mean"] = bg["dV"]
-            if "N" in config.quantities:
+            if config.needs_nernst:
                 offsets["dN mean"] = bg["dN"]
-            if "κ" in config.quantities and direction == "up":
+            if config.needs_kappa and direction == "up":
                 offsets["Power"] = 0
             for name, offset in offsets.items():
                 all_values = _column(item, name)
@@ -618,8 +668,8 @@ def process_thermal(
                 if name in channel_ranges:
                     measured = measured.intersect(channel_ranges[name])
                 channel_ranges[name] = measured
-                if smoother and config.span and name != "Power":
-                    sx, sy = smoother(pair, name, sx, sy, config.span)
+                if spans.get(name):
+                    sx, sy = smoother(pair, name, sx, sy, spans[name])
                 smooth_branch[name] = (sx, sy)
             raw.append(raw_branch)
             smooth.append(smooth_branch)
@@ -670,14 +720,17 @@ def process_thermal(
         means = {
             name: [(a + b) / 2 for a, b in zip(interps[0][name], interps[1][name])]
             for name in interps[1]
+            if name != "dN mean" or "N" in config.quantities
         }
         dt, dv, dn = (means.get(name, []) for name in ("dT", "dV mean", "dN mean"))
         power = interps[0].get("Power", [])
         s, n, k = thermal_formulas(dt, dv, dn, power, config)
         stages = {}
+        n1_up, n1_down = [], []
         for kind, signal, output, sign in (
             ("S", "dV mean", s, config.seebeck_factor),
             ("N", "dN mean", n, 1),
+            ("N1", "dN mean", None, 1),
         ):
             if kind not in config.quantities:
                 continue
@@ -695,6 +748,22 @@ def process_thermal(
                     grid,
                     interps[i][signal],
                 ]
+            if kind == "N1":
+                up_ratio, n1_up = _nernst_branch(interps[0], config)
+                down_ratio, n1_down = _nernst_branch(interps[1], config)
+                columns[22:] = [
+                    grid,
+                    up_ratio,
+                    down_ratio,
+                    grid[::-1],
+                    up_ratio[::-1],
+                    down_ratio[::-1],
+                    grid,
+                    n1_up,
+                    n1_down,
+                ]
+                stages[kind] = columns
+                continue
             ratio = [
                 sign * v / t
                 if math.isfinite(v) and math.isfinite(t) and t > 0
@@ -716,32 +785,48 @@ def process_thermal(
             if kind == "N":
                 columns[30] = output
             stages[kind] = columns
-        if "κ" in config.quantities:
-            even = [(a + b) / 2 for a, b in zip(dt, reversed(dt))]
-            stages["κ"] = [
+        k1 = []
+        for kind in ("κ", "K1"):
+            if kind not in config.quantities:
+                continue
+            if kind == "K1":
+                x2, t1, t2 = list(reversed(grid)), dt, list(reversed(dt))
+                used_dt = [(a + b) / 2 for a, b in zip(t1, t2)]
+                k1 = _conductivity(used_dt, power, config)
+            else:
+                x2, t1, t2 = grid, interps[0]["dT"], interps[1]["dT"]
+                used_dt = dt
+            stages[kind] = [
                 grid,
                 dt,
                 grid,
-                dt,
-                list(reversed(grid)),
-                list(reversed(dt)),
-                even,
+                t1,
+                x2,
+                t2,
+                used_dt,
                 [
                     config.width_mm * config.thickness_mm * t / config.length_mm / 1000
-                    for t in even
+                    for t in used_dt
                 ],
                 power,
-                k,
+                k if kind == "κ" else k1,
             ]
         field_support = {}
         dt_range = channel_ranges["dT"]
         paired_dt = dt_range.intersect(dt_range.reflected())
-        for kind, name in (("S", "dV mean"), ("N", "dN mean"), ("κ", "Power")):
+        for kind, name in (
+            ("S", "dV mean"),
+            ("N", "dN mean"),
+            ("N1", "dN mean"),
+            ("κ", "Power"),
+            ("K1", "Power"),
+        ):
             if kind in config.quantities:
                 signal = channel_ranges[name]
-                if kind != "κ":
+                if name != "Power":
                     signal = signal.intersect(signal.reflected())
-                field_support[kind] = paired_dt.intersect(signal)
+                required_dt = dt_range if kind == "κ" else paired_dt
+                field_support[kind] = required_dt.intersect(signal)
         curves.append(
             ThermalCurve(
                 temperature,
@@ -757,6 +842,9 @@ def process_thermal(
                 stages,
                 up.sample,
                 field_support,
+                n1_up,
+                n1_down,
+                k1,
             )
         )
     return ThermalOutput(curves, backgrounds, skipped)

@@ -80,7 +80,65 @@ def test_template_order_sign_units_and_parity():
     )
     assert s == [-2.5, -2, -2.5]
     assert n == [-0.75, 0, 0.75]
-    assert k == [0.5, 0.5, 0.5]
+    assert k == pytest.approx([1, 0.5, 1 / 3])
+
+
+def test_double_nernst_normalizes_each_branch_before_antisymmetry(tmp_path):
+    from auto_origin.thermal import temperature_scan
+
+    data = load_thermal(data_pair(tmp_path, "n9_9") + data_pair(tmp_path, "9_n9"))
+    data[0].rows[2][1] = "5"
+    for row in data[2].rows:
+        row[1] = "4"
+        row[3] = str(10 - 3 * float(row[0]) / 100)
+    settings = ThermalSettings(
+        quantities=("N", "N1"), length_mm=2, transverse_spacing_mm=4, step_oe=100
+    )
+    curve = process_thermal(data, settings).curves[0]
+    assert curve.nernst == pytest.approx([0.3, 0, -0.3])
+    assert curve.nernst_up == [-0.1875, 0, 0.1875]
+    assert curve.nernst_down == [0.5, 0, -0.5]
+    cols = curve.stages["N1"]
+    assert cols[23] == [-0.5, 0, 0.25]
+    assert cols[24] == [4, 3, 2]
+    assert cols[26] == cols[23][::-1] and cols[27] == cols[24][::-1]
+    assert cols[29] == curve.nernst_up and cols[30] == curve.nernst_down
+    assert temperature_scan([curve], [0.005], "nernst_down")[1][0.005] == [-0.25]
+    single = ThermalSettings(
+        quantities=("N1",), length_mm=2, transverse_spacing_mm=4, step_oe=100
+    )
+    assert single.background_columns == ["dT", "dN"]
+    only = process_thermal(data, single).curves[0]
+    assert set(only.stages) == set(only.field_support) == {"N1"}
+    assert not only.nernst and only.dt
+    assert only.nernst_up == curve.nernst_up
+    assert only.nernst_down == curve.nernst_down
+    data[0].rows[2][1] = "1"  # Zero after background subtraction
+    invalid = process_thermal(data, single).curves[0]
+    assert math.isnan(invalid.nernst_up[0]) and math.isnan(invalid.nernst_up[-1])
+    assert invalid.nernst_down == only.nernst_down
+
+
+def test_channel_specific_smoothing(tmp_path):
+    from dataclasses import replace
+
+    data = load_thermal(data_pair(tmp_path, "n9_9") + data_pair(tmp_path, "9_n9"))
+    calls = []
+
+    def smooth(pair, name, x, y, span):
+        calls.append((name, span))
+        return x, y
+
+    settings = ThermalSettings(quantities=("S", "N", "N1", "κ"), span_dt=0.1)
+    process_thermal(data, settings, smoother=smooth)
+    assert calls == [("dT", 0.1)] * 2
+    calls.clear()
+    custom = replace(settings, span_dt=0, span_dv=0.2, span_dn=0.3)
+    process_thermal(data, settings, smoother=smooth, per_temperature={10: custom})
+    assert calls == [("dV mean", 0.2), ("dN mean", 0.3)] * 2
+    with pytest.raises(ValueError, match="dN mean"):
+        replace(settings, span_dn=1.1).validate()
+    process_thermal(data, ThermalSettings(quantities=("κ",), span_dv=0.2, span_dn=0.3))
 
 
 def test_no_extrapolation_and_duplicate_fields():
@@ -497,6 +555,37 @@ def test_selected_channels_only(tmp_path, quantities):
 def test_no_selected_quantity():
     with pytest.raises(ValueError, match="至少选择"):
         ThermalSettings(quantities=()).validate()
+
+
+@pytest.mark.parametrize("selected", [("κ",), ("K1",), ("κ", "K1")])
+def test_independent_conductivity_modes(tmp_path, selected):
+    from auto_origin.thermal import temperature_scan
+
+    data = load_thermal(data_pair(tmp_path, "n9_9") + data_pair(tmp_path, "9_n9"))
+    for i, row in enumerate(data[0].rows):
+        row[1] = str(2 + 4 * i)
+        row[4] = str(0.002 * (i + 1))
+    for row in data[2].rows:
+        row[1], row[4] = "4", "99"
+    settings = ThermalSettings(
+        quantities=selected, length_mm=2, width_mm=2, thickness_mm=1, step_oe=100
+    )
+    curve = process_thermal(data, settings).curves[0]
+    assert curve.dt == [2, 4, 6]
+    assert set(curve.stages) == set(curve.field_support) == set(selected)
+    for name, attr, dt, result in (
+        ("κ", "kappa", [2, 4, 6], [1, 1, 1]),
+        ("K1", "kappa_even_dt", [4, 4, 4], [0.5, 1, 1.5]),
+    ):
+        if name not in selected:
+            assert getattr(curve, attr) == []
+            continue
+        assert curve.stages[name][6] == dt
+        assert curve.stages[name][9] == pytest.approx(result)
+        assert getattr(curve, attr) == pytest.approx(result)
+        assert temperature_scan([curve], [0.01], attr)[1][0.01] == pytest.approx(
+            result[-1:]
+        )
 
 
 def test_kappa_uses_up_sweep_main_power(tmp_path):
