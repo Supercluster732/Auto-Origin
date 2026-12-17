@@ -1,3 +1,4 @@
+/.molar-signing/
 .venv/
 __pycache__/
 .pytest_cache/

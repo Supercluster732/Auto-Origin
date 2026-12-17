@@ -2,7 +2,13 @@
 
 Auto Origin 是面向材料测量实验的 Windows 桌面工具。它把磁学、电输运和热输运数据整理成 Origin 工作簿和可编辑的曲线图，保留原始数据供核对。侧栏还提供独立的摩尔质量计算器，可在配料时换算各元素的用量。
 
-## 安装与启动
+## 摩尔质量计算器手机版
+
+[下载 Android 安装包](https://github.com/Supercluster732/Auto-Origin/releases/download/mobile-v1.1/MolarCalculator.apk) · [手机版 v1.1 发布页](https://github.com/Supercluster732/Auto-Origin/releases/tag/mobile-v1.1) · [iPhone 网页应用部署与源码说明](mobile/README.md)
+
+手机版可离线计算配料质量，支持按已知元素质量反推总质量。周期表提供 118 种元素查询，默认用大按钮点选，其中 H 至 Bi 的 83 种元素可参与计算。
+
+## Windows 安装与启动
 
 从 [v1.0.5 发布页](https://github.com/Supercluster732/Auto-Origin/releases/tag/v1.0.5) 下载适用于 Windows 10 / 11 x64 的版本。
 
