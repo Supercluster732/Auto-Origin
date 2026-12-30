@@ -57,7 +57,7 @@ def main():
         checks = []
         for t in temperatures:
             book = books[labels[t]]
-            assert [s.name for s in book] == ["S", "N", "κ"]
+            assert [s.name for s in book] == ["S", "N", "K1"]
             pair = next(
                 p
                 for p in pairs
@@ -80,13 +80,13 @@ def main():
                 main.column(main.headers.index("dN mean"))[0] - bg["dN"],
                 abs_tol=1e-10,
             )
-            s, n, k = book["S"].to_list(29), book["N"].to_list(30), book["κ"].to_list(9)
+            s, n, k = book["S"].to_list(29), book["N"].to_list(30), book["K1"].to_list(9)
             assert all(math.isfinite(v) for values in (s, n, k) for v in values)
             assert max(abs(a - b) for a, b in zip(s, reversed(s))) < 1e-10
             assert max(abs(a + b) for a, b in zip(n, reversed(n))) < 1e-10
             checks.append({"temperature": t, "rows": len(s)})
-        assert [s.name for s in books["TScan"]] == ["S", "N", "κ"]
-        for kind in ("S", "N", "κ"):
+        assert [s.name for s in books["TScan"]] == ["S", "N", "K1"]
+        for kind in ("S", "N", "K1"):
             assert books["TScan"][kind].to_list(0) == temperatures
             for i, t in enumerate(temperatures):
                 assert books["HScan"][kind].get_label(2 * i + 1, "L") == labels[t]

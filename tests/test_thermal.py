@@ -80,7 +80,7 @@ def test_template_order_sign_units_and_parity():
     )
     assert s == [-2.5, -2, -2.5]
     assert n == [-0.75, 0, 0.75]
-    assert k == pytest.approx([1, 0.5, 1 / 3])
+    assert k == pytest.approx([0.5, 0.5, 0.5])
 
 
 def test_double_nernst_normalizes_each_branch_before_antisymmetry(tmp_path):
@@ -129,7 +129,7 @@ def test_channel_specific_smoothing(tmp_path):
         calls.append((name, span))
         return x, y
 
-    settings = ThermalSettings(quantities=("S", "N", "N1", "κ"), span_dt=0.1)
+    settings = ThermalSettings(quantities=("S", "N", "N1", "K1"), span_dt=0.1)
     process_thermal(data, settings, smoother=smooth)
     assert calls == [("dT", 0.1)] * 2
     calls.clear()
@@ -138,7 +138,7 @@ def test_channel_specific_smoothing(tmp_path):
     assert calls == [("dV mean", 0.2), ("dN mean", 0.3)] * 2
     with pytest.raises(ValueError, match="dN mean"):
         replace(settings, span_dn=1.1).validate()
-    process_thermal(data, ThermalSettings(quantities=("κ",), span_dv=0.2, span_dn=0.3))
+    process_thermal(data, ThermalSettings(quantities=("K1",), span_dv=0.2, span_dn=0.3))
 
 
 def test_no_extrapolation_and_duplicate_fields():
@@ -154,7 +154,7 @@ def test_unselected_thermal_channel_can_contain_instrument_text(tmp_path):
     data = load_thermal(paths)
     assert process_thermal(data, ThermalSettings(quantities=("S",))).curves[0].seebeck
     with pytest.raises(ValueError, match="Power.*第 1 行"):
-        process_thermal(data, ThermalSettings(quantities=("κ",)))
+        process_thermal(data, ThermalSettings(quantities=("K1",)))
 
 
 def test_process_cleaning_roundtrip_and_background(tmp_path):
@@ -174,10 +174,9 @@ def test_process_cleaning_roundtrip_and_background(tmp_path):
     assert apply_cleaning(data, plan)[0].rows[1][2] == ""
     assert data[0].rows[1][2] == "5"
     assert process_thermal(data, settings, plan).curves[0].seebeck == [-2] * 5
-    # First Current != 0 row is used even though Source V is zero and means differ.
-    assert background(data[1], settings)["rows"] == 3
-    editor.mark(1, [2], ["dT"], "background invalid")
-    with pytest.raises(ValueError, match="背景行 3"):
+    assert background(data[1], settings)["rows"] == 2
+    editor.mark(1, [1], ["dT mean"], "background invalid")
+    with pytest.raises(ValueError, match="背景行 2"):
         process_thermal(data, settings, editor.plan())
 
 
@@ -213,7 +212,7 @@ def test_reference_layout_and_background_row(tmp_path):
     assert c.stages["S"][2] == [4, 4, 4]
     assert c.stages["S"][3] == [100, 0, -100]
     assert c.stages["N"][2] == [-1, 0, 1]
-    assert c.stages["κ"][8] == [0.002] * 5
+    assert c.stages["K1"][8] == [0.002] * 5
 
 
 def test_range_disabled_and_record_roundtrip(tmp_path):
@@ -406,7 +405,7 @@ def test_thermal_coverage_respects_parity_and_uses_only_up_sweep_power(tmp_path)
     assert c.field_support == {
         "S": FieldRange(-0.02, 0.02),
         "N": FieldRange(-0.01, 0.01),
-        "κ": FieldRange(-0.01, 0.02),
+        "K1": FieldRange(-0.01, 0.02),
     }
     assert c.field_support["N"].count_outside(c.field_t) == 6
     assert not tscan_uses_extrapolation(c, 0, "N")
@@ -519,7 +518,7 @@ def test_prefixed_dat_directory_and_single_selection(tmp_path):
 
 @pytest.mark.parametrize(
     "quantities",
-    [("S",), ("N",), ("κ",), ("S", "N"), ("S", "κ"), ("N", "κ"), ("S", "N", "κ")],
+    [("S",), ("N",), ("K1",), ("S", "N"), ("S", "K1"), ("N", "K1"), ("S", "N", "K1")],
 )
 def test_selected_channels_only(tmp_path, quantities):
     paths = data_pair(tmp_path, "n9_9") + data_pair(tmp_path, "9_n9")
@@ -531,7 +530,7 @@ def test_selected_channels_only(tmp_path, quantities):
             for kind, cols in (
                 ("S", ("dV", "dV mean")),
                 ("N", ("dN", "dN mean")),
-                ("κ", ("Power",)),
+                ("K1", ("Power",)),
             )
             if kind not in quantities
             for col in cols
@@ -543,7 +542,7 @@ def test_selected_channels_only(tmp_path, quantities):
     result = process_thermal(data, settings, per_temperature={10: ThermalSettings()})
     curve = result.curves[0]
     assert tuple(curve.stages) == quantities
-    for kind, attr in (("S", "seebeck"), ("N", "nernst"), ("κ", "kappa")):
+    for kind, attr in (("S", "seebeck"), ("N", "nernst"), ("K1", "kappa_even_dt")):
         expected = getattr(all_curve, attr) if kind in quantities else []
         assert getattr(curve, attr) == expected
     assert all(
@@ -557,8 +556,8 @@ def test_no_selected_quantity():
         ThermalSettings(quantities=()).validate()
 
 
-@pytest.mark.parametrize("selected", [("κ",), ("K1",), ("κ", "K1")])
-def test_independent_conductivity_modes(tmp_path, selected):
+def test_only_k1_uses_even_dt_and_unmodified_power(tmp_path):
+    selected = ("K1",)
     from auto_origin.thermal import temperature_scan
 
     data = load_thermal(data_pair(tmp_path, "n9_9") + data_pair(tmp_path, "9_n9"))
@@ -573,19 +572,10 @@ def test_independent_conductivity_modes(tmp_path, selected):
     curve = process_thermal(data, settings).curves[0]
     assert curve.dt == [2, 4, 6]
     assert set(curve.stages) == set(curve.field_support) == set(selected)
-    for name, attr, dt, result in (
-        ("κ", "kappa", [2, 4, 6], [1, 1, 1]),
-        ("K1", "kappa_even_dt", [4, 4, 4], [0.5, 1, 1.5]),
-    ):
-        if name not in selected:
-            assert getattr(curve, attr) == []
-            continue
-        assert curve.stages[name][6] == dt
-        assert curve.stages[name][9] == pytest.approx(result)
-        assert getattr(curve, attr) == pytest.approx(result)
-        assert temperature_scan([curve], [0.01], attr)[1][0.01] == pytest.approx(
-            result[-1:]
-        )
+    assert curve.stages["K1"][6] == [4, 4, 4]
+    assert curve.stages["K1"][9] == pytest.approx([0.5, 1, 1.5])
+    assert curve.kappa_even_dt == pytest.approx([0.5, 1, 1.5])
+    assert temperature_scan([curve], [0.01], "kappa_even_dt")[1][0.01] == [1.5]
 
 
 def test_kappa_uses_up_sweep_main_power(tmp_path):
@@ -602,11 +592,11 @@ def test_kappa_uses_up_sweep_main_power(tmp_path):
                 row[column] = str(i * 0.002 if path == paths[0] else 0.5)
         path.write_text("\n".join("\t".join(row) for row in rows))
     settings = ThermalSettings(
-        quantities=("κ",), length_mm=2, width_mm=2, thickness_mm=1
+        quantities=("K1",), length_mm=2, width_mm=2, thickness_mm=1
     )
     curve = process_thermal(load_thermal(paths), settings).curves[0]
     assert curve.power == pytest.approx([0.002, 0.003, 0.004, 0.005, 0.006])
-    assert curve.kappa == pytest.approx([1, 1.5, 2, 2.5, 3])
+    assert curve.kappa_even_dt == pytest.approx([1, 1.5, 2, 2.5, 3])
 
 
 def heater_sweep(folder, direction, heater="0010", ppms=2, values=((5, 7), (6, 8))):
@@ -703,5 +693,128 @@ def test_cleaning_temperature_navigation_keeps_channel_and_sweep(tmp_path):
         assert dialog.source == 0
         assert dialog.channel == "dN mean"
         dialog.cancel()
+    finally:
+        root.destroy()
+
+
+def test_last_zero_current_means_per_sweep(tmp_path):
+    data = load_thermal(data_pair(tmp_path, "n9_9") + data_pair(tmp_path, "9_n9"))
+    data[1].rows[1][-3:] = ["0.25", "0.5", "0.75"]
+    data[3].rows[1][-3:] = ["0.2", "0.4", "0.6"]
+    out = process_thermal(data)
+    assert out.backgrounds[1] == {"rows": 2, "dT": 0.25, "dV": 0.5, "dN": 0.75}
+    assert out.backgrounds[3] == {"rows": 2, "dT": 0.2, "dV": 0.4, "dN": 0.6}
+    assert out.curves[0].stages["N"][2] == [-0.75, 0.25, 1.25]
+
+
+@pytest.mark.parametrize("currents", [("1", "1", "1"), ("0", "0", "0"), ("0", "", "1")])
+def test_no_usable_preheat_row_rejected(tmp_path, currents):
+    raw = load_thermal(data_pair(tmp_path, "n9_9"))[1]
+    for row, current in zip(raw.rows, currents):
+        row[4] = current
+    with pytest.raises(ValueError, match="加热前|Current"):
+        background(raw)
+
+
+@pytest.mark.parametrize("obsolete", ["K", "κ"])
+def test_removed_unsymmetrized_conductivity(obsolete):
+    with pytest.raises(ValueError):
+        ThermalSettings(quantities=(obsolete,)).validate()
+
+
+def test_nernst_dt_independent_in_ratios_and_exported_stages(tmp_path):
+    from dataclasses import replace
+
+    data = load_thermal(data_pair(tmp_path, "n9_9") + data_pair(tmp_path, "9_n9"))
+
+    def smoother(pair, channel, x, y, span):
+        assert channel == "dT" and len(x) == 3
+        return x, [v + 10 * span for v in y]
+
+    settings = ThermalSettings(
+        quantities=("S", "N", "N1", "K1"),
+        span_dt=0.2,
+        length_mm=1,
+        width_mm=1,
+        thickness_mm=1,
+    )
+    for span, denom in [(0, 2), (0.1, 3), (0.2, 4)]:
+        config = replace(settings, span_dt_n=span)
+        c = process_thermal(
+            data, settings, smoother=smoother, per_temperature={10: config}
+        ).curves[0]
+        assert c.seebeck == [-1] * 5
+        assert c.kappa_even_dt == [0.5] * 5
+        assert c.stages["S"][15] == [4] * 5
+        for kind in ("N", "N1"):
+            for j in (7, 11, 15, 19):
+                assert c.stages[kind][j] == [denom] * (3 if j < 14 else 5)
+        assert c.stages["N"][22] == [denom] * 5
+        assert c.stages["N1"][23][0] == -1 / denom
+        assert (
+            c.nernst
+            == c.nernst_up
+            == c.nernst_down
+            == [-1 / denom, -0.5 / denom, 0, 0.5 / denom, 1 / denom]
+        )
+    only = replace(settings, quantities=("N", "N1"))
+    assert process_thermal(data, only).curves[0].nernst_up[0] == -0.5
+    assert (
+        process_thermal(data, replace(only, span_dt_n=0.1), smoother=smoother)
+        .curves[0]
+        .nernst[0]
+        == -1 / 3
+    )
+    with pytest.raises(ValueError, match="span"):
+        replace(only, span_dt_n=1.1).validate()
+
+
+def test_thermal_panel_independent_nernst_dt_per_temperature(tmp_path):
+    import tkinter as tk
+    from types import SimpleNamespace
+
+    from auto_origin.appearance import configure_appearance
+    from auto_origin.thermal_gui import ThermalPanel, ThermalPreviewDialog
+
+    data = load_thermal(
+        data_pair(tmp_path, "n9_9")
+        + data_pair(tmp_path, "9_n9")
+        + data_pair(tmp_path, "n9_9", 20)
+        + data_pair(tmp_path, "9_n9", 20)
+    )
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        configure_appearance(root)
+        panel = ThermalPanel(root, SimpleNamespace(cleaning=None))
+        assert panel.job().settings.quantities == ("S", "N", "K1")
+        panel.quantities["N1"].set(True)
+        dialog = ThermalPreviewDialog(root, data, panel.job())
+        dialog.window.withdraw()
+        assert dialog.remember().span_dt_n == 0
+        dialog.variables["span_dt_n"].set("0.23")
+        dialog.apply_all()
+        dialog.step(1)
+        assert dialog.remember().span_dt_n == 0.23
+        dialog.variables["span_dt_n"].set("0.04")
+        dialog.save()
+        panel.per_temperature = dialog.result
+        job = panel.job()
+        assert job.per_temperature[10].span_dt_n == 0.23
+        assert job.per_temperature[20].span_dt_n == 0.04
+        assert job.per_temperature[20].span_dt == 0.1
+        for selected, expected in [
+            (("N1",), {"span_dt_n", "span_dn"}),
+            (("K1",), {"span_dt"}),
+        ]:
+            for kind, var in panel.quantities.items():
+                var.set(kind in selected)
+            panel.show_parameters()
+            dialog = ThermalPreviewDialog(root, data, panel.job())
+            dialog.window.withdraw()
+            assert {
+                key for key in dialog.variables if key.startswith("span_")
+            } == expected
+            dialog.close()
     finally:
         root.destroy()

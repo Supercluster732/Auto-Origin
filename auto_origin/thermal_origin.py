@@ -69,7 +69,7 @@ def origin_smoother(sheet):
 def write_stages(book, curve, settings, data, backgrounds_by_main):
     sheets = {}
     for kind, columns in curve.stages.items():
-        title = "K" if kind == "κ" else kind
+        title = kind
         sheet = book[0] if not sheets else book.add_sheet(title)
         sheet.name = title
         sheet.cols = len(columns)
@@ -77,7 +77,9 @@ def write_stages(book, curve, settings, data, backgrounds_by_main):
         if kind in ("S", "N", "N1"):
             spans = settings.smoothing_spans
             signal = "dV" if kind == "S" else "dN"
-            dt_stage = "Loess" if spans["dT"] else "unsmoothed"
+            dt_stage = (
+                "Loess" if spans["dT" if kind == "S" else "dT (N)"] else "unsmoothed"
+            )
             signal_stage = "Loess" if spans[signal + " mean"] else "unsmoothed"
             labels = [
                 "Field up",
@@ -163,11 +165,13 @@ def write_stages(book, curve, settings, data, backgrounds_by_main):
             for source, offset in zip(curve.sources, (0, 3)):
                 bg = backgrounds_by_main[source]
                 sheet.set_label(
-                    offset + 1, f"background={bg['dT']}; raw data row {bg['rows']}", "C"
+                    offset + 1,
+                    f"dT mean background={bg['dT']}; raw data row {bg['rows']}",
+                    "C",
                 )
                 sheet.set_label(
                     offset + 2,
-                    f"background={bg[signal]}; raw data row {bg['rows']}",
+                    f"{signal} mean background={bg[signal]}; raw data row {bg['rows']}",
                     "C",
                 )
         else:
@@ -181,10 +185,8 @@ def write_stages(book, curve, settings, data, backgrounds_by_main):
                 "Even dT",
                 "A dT / L",
                 "Power (original up sweep)",
-                "K1" if kind == "K1" else "K",
+                "K1",
             ]
-            if kind == "κ":
-                labels[3:7] = ["Up dT", "Field", "Down dT", "Mean sweep dT"]
             xcols = {0, 2, 4}
             units = ["Oe", "K", "Oe", "K", "Oe", "K", "K", "K m", "W", "W/(m K)"]
             formulas = {
@@ -261,7 +263,7 @@ def import_thermal(data, job, progress=None):
     if job.cleaning:
         job.cleaning.validate(data)
     progress(
-        "按 Current 首个非零行扣背景，线性对齐磁场并计算 "
+        "按加热前最后一行的 mean 值扣背景，线性对齐磁场并计算 "
         + " / ".join(job.settings.quantities)
     )
     needs_smoother = any(
@@ -340,11 +342,10 @@ def import_thermal(data, job, progress=None):
             "S": ("seebeck", "uV/K"),
             "N": ("nernst", "uV/K"),
             "N1": ("nernst_up", "uV/K"),
-            "κ": ("kappa", "W/(m K)"),
             "K1": ("kappa_even_dt", "W/(m K)"),
         }
         for i, kind in enumerate(job.settings.quantities):
-            title = "K" if kind == "κ" else kind
+            title = kind
             quantity, unit = quantities[kind]
             hs = hbook[0] if i == 0 else hbook.add_sheet(title)
             hs.name = title
@@ -438,8 +439,8 @@ def import_thermal(data, job, progress=None):
         ),
         (
             "Background rule",
-            "raw data: first Current != 0 row; "
-            + "/".join(job.settings.background_columns),
+            "raw data: last zero-current row before first nonzero Current; "
+            + "/".join(name + " mean" for name in job.settings.background_columns),
         ),
         ("Power", "Original main-file up-sweep Power; no background subtraction"),
         ("Skipped", "\n".join(result.skipped)),
@@ -459,7 +460,9 @@ def import_thermal(data, job, progress=None):
         (str(data[i].path), v["rows"], *(v[name] for name in signals))
         for i, v in result.backgrounds.items()
     ]
-    for c, label in enumerate(("Source", "First Current nonzero row", *signals)):
+    for c, label in enumerate(
+        ("Source", "Last preheat row", *(name + " mean" for name in signals))
+    ):
         bg.from_list(c, [r[c] for r in records], lname=label, axis="N")
     progress(
         f"完成：{len(data)} 个源文件 book，{len(result.curves)} 个温度计算 book，{len(graphs)} 张汇总图"

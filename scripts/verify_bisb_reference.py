@@ -52,7 +52,7 @@ def main():
             for curve in out.curves:
                 b, dt, s, n, k = ref[curve.temperature]
                 assert np.allclose(curve.field_t, b, rtol=0, atol=1e-12)
-                even = np.array(curve.stages["κ"][6])
+                even = np.array(curve.stages["K1"][6])
                 sc = -0.9796 * np.array(curve.seebeck)
                 nc = np.array(curve.stages["N"][29])
                 kc = 2.8791 / even

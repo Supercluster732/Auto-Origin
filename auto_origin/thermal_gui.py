@@ -27,8 +27,7 @@ class ThermalPanel:
             ("S", "塞贝克 S", True),
             ("N", "能斯特 N", True),
             ("N1", "双线能斯特 N1", False),
-            ("K", "热导率 K", True),
-            ("K1", "偶对称热导率 K1", False),
+            ("K1", "热导率 K1", True),
         ):
             enabled = tk.BooleanVar(value=default)
             ttk.Checkbutton(
@@ -70,7 +69,7 @@ class ThermalPanel:
         )
         ttk.Label(
             self.frame,
-            text="背景：每次扫场 raw data 的 Current 首个非零行 dT / dV / dN。\nK 取同场升降扫温差平均，K1 再取正负场温差平均。两者均使用上扫 Power。False 仅标记 Origin book，原文件保留。\n尺寸为模板默认值，请按样品修改；单线 N 为 μV/K，双线 N1 上、下扫分别计算 dN/dT 后取反对称分量并乘 L/横向间距，单位 μV/K。",
+            text="背景取各方向 raw data 加热前最后一行的 dT mean、dV mean、dN mean。尺寸请按样品修改。\nK1 先平均上下扫温差，再取正负场半和，功率取同场上扫 Power。\nN、N1 的 dT 可独立于 S、K1 设置平滑。双线 N1 分别计算上下扫 dN/dT 的奇分量，再乘 L/横向间距。",
             wraplength=850,
         ).grid(row=7, column=0, columnspan=3, sticky="w", padx=8, pady=8)
         self.spacing = tk.StringVar()
@@ -97,7 +96,7 @@ class ThermalPanel:
         return self.quantities["N"].get() or self.quantities["N1"].get()
 
     def needs_kappa(self):
-        return self.quantities["K"].get() or self.quantities["K1"].get()
+        return self.quantities["K1"].get()
 
     def required_dimensions(self):
         if self.needs_kappa():
@@ -123,7 +122,7 @@ class ThermalPanel:
     def reset(self):
         self.per_temperature = {}
         self.info.set(
-            "未剔除坏点；默认 dT span=0.1，dV / dN 关闭（0），自动实测对称范围 / 50 Oe 间隔"
+            "未剔除坏点；默认 S、K1 的 dT span=0.1，N、N1 的 dT 和电压平滑关闭，自动实测对称范围 / 50 Oe 间隔"
         )
 
     def job(self):
@@ -134,11 +133,9 @@ class ThermalPanel:
                 if v.strip()
             )
         )
-        quantities = tuple(
-            "κ" if k == "K" else k for k, v in self.quantities.items() if v.get()
-        )
+        quantities = tuple(k for k, v in self.quantities.items() if v.get())
         if not quantities:
-            raise ValueError("请至少选择一项热学处理项目（S、N、N1、K、K1）。")
+            raise ValueError("请至少选择一项热学处理项目（S、N、N1、K1）。")
         spacing = self.spacing.get().strip() if self.needs_nernst() else ""
         required = self.required_dimensions()
         settings = ThermalSettings(
@@ -242,14 +239,20 @@ class ThermalPreviewDialog:
             side="left", padx=5
         )
         params = ttk.LabelFrame(
-            frame, text="当前温度参数（起止场留空：自动实测对称范围）", padding=8
+            frame,
+            text="当前温度 · Loess span（0 关闭，范围 0–1） · 起止场留空时自动取对称范围",
+            padding=8,
         )
         params.pack(fill="x", pady=10)
-        span_fields = [("span_dt", "dT Loess span (0=关闭，0–1)")]
+        span_fields = []
+        if "S" in job.settings.quantities or job.settings.needs_kappa:
+            span_fields.append(("span_dt", "dT（S / K1）"))
         if "S" in job.settings.quantities:
-            span_fields.append(("span_dv", "dV Loess span (0=关闭，0–1)"))
-        if "N" in job.settings.quantities or "N1" in job.settings.quantities:
-            span_fields.append(("span_dn", "dN Loess span (0=关闭，0–1)"))
+            span_fields.append(("span_dv", "dV（S）"))
+        if job.settings.needs_nernst:
+            span_fields.extend(
+                [("span_dt_n", "dT（N / N1）"), ("span_dn", "dN（N / N1）")]
+            )
         grid_fields = (
             ("start_t", "插值起点 (T)"),
             ("end_t", "插值终点 (T)"),
@@ -293,7 +296,7 @@ class ThermalPreviewDialog:
         self.preview_button.pack(side="left")
         self.save_button = ttk.Button(actions, text="保存参数并返回", command=self.save)
         self.save_button.pack(side="right")
-        kinds = tuple("K" if k == "κ" else k for k in job.settings.quantities)
+        kinds = job.settings.quantities
         self.kind = tk.StringVar(value=kinds[0])
         self.view = tk.StringVar(value="最终结果")
         kind_box = ttk.Combobox(
@@ -344,7 +347,7 @@ class ThermalPreviewDialog:
             "插值 电压",
             "最终结果",
         ]
-        if self.kind.get() in ("K", "K1"):
+        if self.kind.get() == "K1":
             views = ["插值 dT", "最终结果"]
         self.view_box.configure(values=views)
         if self.view.get() not in views:
@@ -370,7 +373,7 @@ class ThermalPreviewDialog:
                 values[key] = int(text)
             else:
                 value = float(text)
-                if key in ("span_dt", "span_dv", "span_dn") and (
+                if key.startswith("span_") and (
                     not math.isfinite(value) or not 0 <= value <= 1
                 ):
                     raise ValueError("Loess span 必须在 0–1 之间；0 表示关闭。")
@@ -515,21 +518,15 @@ class ThermalPreviewDialog:
                 if runs:
                     curves.append((runs, label, color))
         else:
-            cols = result.stages["κ" if kind == "K" else kind]
-            if kind in ("K", "κ", "K1"):
+            cols = result.stages[kind]
+            if kind == "K1":
                 if view == "最终结果":
                     specs = [(0, 9, kind, "#2563eb")]
-                elif kind == "K1":
+                else:
                     specs = [
                         (0, 3, "平均 dT(B)", "#2563eb"),
                         (0, 5, "平均 dT(-B)", "#dc563c"),
                         (0, 6, "偶对称 dT", "#15803d"),
-                    ]
-                else:
-                    specs = [
-                        (0, 3, "上扫 dT", "#2563eb"),
-                        (0, 5, "下扫 dT", "#dc563c"),
-                        (0, 6, "平均 dT", "#15803d"),
                     ]
             elif view == "最终结果":
                 specs = [(25, 29 if kind == "S" else 30, kind, "#2563eb")]

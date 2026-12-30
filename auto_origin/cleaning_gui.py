@@ -405,9 +405,9 @@ class CleaningDialog:
         self.region_box.current(0)
         if self.thermal:
             relevant = (
-                self.plan_type.channels
+                ("dT", "dV mean", "dN mean", "Power")
                 if self.thermal_main
-                else ("dT", "dV", "dN", "Current")
+                else ("dT mean", "dV mean", "dN mean", "Current")
             )
             self.channels = tuple(c for c in relevant if c in item.headers)
             self.channel_box.configure(values=self.channels)
