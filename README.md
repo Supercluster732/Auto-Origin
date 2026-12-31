@@ -10,13 +10,13 @@ Auto Origin 是面向材料测量实验的 Windows 桌面工具。它把磁学�
 
 ## Windows 安装与启动
 
-从 [v1.0.5 发布页](https://github.com/Supercluster732/Auto-Origin/releases/tag/v1.0.5) 下载适用于 Windows 10 / 11 x64 的版本。
+从 [v1.0.6 发布页](https://github.com/Supercluster732/Auto-Origin/releases/tag/v1.0.6) 下载适用于 Windows 10 / 11 x64 的版本。
 
 | 下载文件 | 使用方式 |
 | --- | --- |
-| `Auto-Origin-1.0.5-Windows-x64-Setup.exe` | 双击安装，再从开始菜单打开 **Auto Origin**。 |
-| `Auto-Origin-1.0.5-Windows-x64-Portable.zip` | 完整解压，保留同目录下的文件，运行 `AutoOrigin.exe`。 |
-| `Auto-Origin-1.0.5-Windows-x64-SHA256.txt` | 需要校验下载文件时，与 PowerShell 的 `Get-FileHash` 结果对照。 |
+| `Auto-Origin-1.0.6-Windows-x64-Setup.exe` | 双击安装，再从开始菜单打开 **Auto Origin**。 |
+| `Auto-Origin-1.0.6-Windows-x64-Portable.zip` | 完整解压，保留同目录下的文件，运行 `AutoOrigin.exe`。 |
+| `Auto-Origin-1.0.6-Windows-x64-SHA256.txt` | 需要校验下载文件时，与 PowerShell 的 `Get-FileHash` 结果对照。 |
 
 安装版和便携版都包含 Python 运行环境。向 Origin 写入工作簿、绘图或使用 Origin 预览前，请先在同一台电脑上安装并激活 Origin，手动启动一次以完成首次设置。项目已在 Origin 2025b 上验证。只使用摩尔质量计算器时，可以直接打开 Auto Origin。
 
